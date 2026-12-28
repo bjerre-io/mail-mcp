@@ -101,7 +101,9 @@ func (p *Page) Handler() http.Handler {
 		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "same-origin")
-		h.Set("Cache-Control", "no-store")
+		// no-transform: Cloudflare would replace every address on the page, also in the
+		// mail's text, with "[email protected]", and what is shown has to be what is sent.
+		h.Set("Cache-Control", "no-store, no-transform")
 		// The proxy sets this header itself and drops one that a browser sends.
 		if who := r.Header.Values("X-Forwarded-User"); len(who) != 1 || who[0] == "" || !slices.Contains(p.Owners, who[0]) {
 			p.Log.Warn("outbox: refused", "why", "not the owner")

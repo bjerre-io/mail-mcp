@@ -207,6 +207,21 @@ func TestWhoAndHow(t *testing.T) {
 	}
 }
 
+// Nothing on the way may change what the owner reads.
+func TestUnchanged(t *testing.T) {
+	s := start(t)
+	one := s.ask(store.Request{Subject: "One"})
+	for _, path := range []string{"/", one, "/99"} {
+		r := httptest.NewRequest("GET", "https://outbox.example.com"+path, nil)
+		r.Header.Set("X-Forwarded-User", "owner")
+		w := httptest.NewRecorder()
+		s.h.ServeHTTP(w, r)
+		if got := w.Header().Get("Cache-Control"); got != "no-store, no-transform" {
+			t.Errorf("%s: %q", path, got)
+		}
+	}
+}
+
 func TestTrouble(t *testing.T) {
 	s := start(t)
 	one := s.ask(store.Request{Subject: "One"})
