@@ -22,7 +22,10 @@ var migrations embed.FS
 // RawFor is how long the raw message is kept; the text stays.
 const RawFor = 90 * 24 * time.Hour
 
-type Store struct{ pool *pgxpool.Pool }
+type Store struct {
+	pool    *pgxpool.Pool
+	readers chan struct{}
+}
 
 // Open connects and migrates to the latest schema.
 func Open(ctx context.Context, dsn string) (*Store, error) {
@@ -39,7 +42,7 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 		pool.Close()
 		return nil, err
 	}
-	return &Store{pool}, nil
+	return &Store{pool: pool, readers: make(chan struct{}, readers)}, nil
 }
 
 func (s *Store) Close() { s.pool.Close() }

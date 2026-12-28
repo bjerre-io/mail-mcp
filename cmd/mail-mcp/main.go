@@ -1,12 +1,21 @@
 // mail-mcp: the mailbox of an agent, behind SimpleLogin and Cloudflare Email Routing.
-// So far it receives: the mail-in Worker posts each mail to /mail-in, and it is kept in
-// Postgres. Configuration from the environment:
+// The mail-in Worker posts each mail to /mail-in, and it is kept in Postgres; the agent
+// reads it over MCP (Streamable HTTP). Configuration from the environment:
 //
 //	LISTEN             127.0.0.1:8111
 //	DATABASE_URL       host=... dbname=mail_mcp user=mail_mcp (password: PGPASSWORD)
 //	MAIL_IN_KEY        the key shared with the Worker, at least 32 characters
 //	MAILBOX            the agent's address, the only one mail is expected for
 //	FORWARDER_DOMAINS  simplelogin.co (comma-separated: where SimpleLogin forwards from)
+//
+// Reading, off unless PUBLIC_URL is set; then ISSUER, ALLOWED_GROUPS and ALLOWED_SUBJECTS
+// have to be there too:
+//
+//	PUBLIC_URL         https://api.example.com/mcp/mail (the MCP endpoint, and the tokens' audience)
+//	ISSUER             https://auth.example.com/auth/v1/ (as it stands in the tokens)
+//	JWKS_URL           the issuer's keys (default: ISSUER with oidc/certs, as Rauthy has it)
+//	ALLOWED_GROUPS     comma-separated; one of them is needed
+//	ALLOWED_SUBJECTS   comma-separated: the only people let in, by their tokens' sub
 package main
 
 import (
@@ -16,15 +25,22 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/bjerre-io/mail-mcp/internal/auth"
 	"github.com/bjerre-io/mail-mcp/internal/ingest"
 	"github.com/bjerre-io/mail-mcp/internal/origin"
 	"github.com/bjerre-io/mail-mcp/internal/store"
+	"github.com/bjerre-io/mail-mcp/internal/tools"
+	"github.com/golang-jwt/jwt/v5"
+	mcpauth "github.com/modelcontextprotocol/go-sdk/auth"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/modelcontextprotocol/go-sdk/oauthex"
 )
 
 var version = "dev"
@@ -74,6 +90,20 @@ func run(ctx context.Context, log *slog.Logger) error {
 
 	mux := http.NewServeMux()
 	mux.Handle("POST /mail-in", in)
+	if public := os.Getenv("PUBLIC_URL"); public != "" {
+		issuer := os.Getenv("ISSUER")
+		if err := addMCP(ctx, mux, db, log, auth.Config{
+			Issuer:   issuer,
+			JWKSURL:  env("JWKS_URL", strings.TrimSuffix(issuer, "/")+"/oidc/certs"),
+			Audience: public,
+			Groups:   list(os.Getenv("ALLOWED_GROUPS")),
+			Subjects: list(os.Getenv("ALLOWED_SUBJECTS")),
+		}, nil); err != nil {
+			return err
+		}
+	} else {
+		log.Warn("PUBLIC_URL is not set: the agent can't read")
+	}
 	srv := &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
@@ -87,6 +117,55 @@ func run(ctx context.Context, log *slog.Logger) error {
 	}
 	log.Info("listening", "addr", ln.Addr().String(), "version", version)
 	return serve(ctx, srv, ln, 25*time.Second)
+}
+
+// addMCP adds the MCP endpoint at PUBLIC_URL's path, behind the token check, and the
+// public metadata that tells a client where to sign in. keys is for tests (nil: JWKSURL).
+func addMCP(ctx context.Context, mux *http.ServeMux, box tools.Mailbox, log *slog.Logger, cfg auth.Config, keys jwt.Keyfunc) error {
+	u, err := url.Parse(cfg.Audience)
+	if err != nil || u.Host == "" || len(u.Path) < 2 || strings.HasSuffix(u.Path, "/") {
+		return fmt.Errorf("PUBLIC_URL %q: need a URL with a path, without a / at the end", cfg.Audience)
+	}
+	verifier, err := auth.New(ctx, cfg, keys, log)
+	if err != nil {
+		return err
+	}
+	metadata := "/.well-known/oauth-protected-resource" + u.Path
+	mux.Handle(metadata, mcpauth.ProtectedResourceMetadataHandler(&oauthex.ProtectedResourceMetadata{
+		Resource:               cfg.Audience,
+		AuthorizationServers:   []string{cfg.Issuer},
+		ScopesSupported:        []string{"openid", "email", "groups"},
+		BearerMethodsSupported: []string{"header"},
+		ResourceName:           "Mailbox",
+	}))
+	server := tools.NewServer(box, version, log)
+	server.AddReceivingMiddleware(endListens(ctx))
+	// Requests come over loopback with the public host name, which the SDK's guard against
+	// DNS rebinding would refuse; every request needs a token anyway.
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
+		&mcp.StreamableHTTPOptions{Stateless: true, DisableLocalhostProtection: true})
+	mux.Handle(u.Path, verifier.Middleware(u.Scheme+"://"+u.Host+metadata)(http.MaxBytesHandler(handler, maxRequest)))
+	return nil
+}
+
+// maxRequest is far more than a call of one of the tools needs.
+const maxRequest = 1 << 20
+
+// endListens answers the open subscriptions/listen requests when ctx ends. A client keeps
+// one open for as long as it is there, so serve would wait for it in vain; other requests
+// are left to finish.
+func endListens(ctx context.Context) mcp.Middleware {
+	return func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(rctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if method == "subscriptions/listen" {
+				var cancel context.CancelFunc
+				rctx, cancel = context.WithCancel(rctx)
+				defer cancel()
+				defer context.AfterFunc(ctx, cancel)()
+			}
+			return next(rctx, method, req)
+		}
+	}
 }
 
 // serve answers requests until ctx ends, then lets those under way finish, for grace at most.

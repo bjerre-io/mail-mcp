@@ -4,8 +4,7 @@ The mailbox of a personal agent, without a mail server. Mail comes in through
 SimpleLogin aliases and Cloudflare Email Routing; a Cloudflare Email Worker posts each
 mail here and it is kept in PostgreSQL.
 
-So far it only receives. Reading over MCP, and sending what a person has approved, come
-next.
+The agent reads it over MCP. Sending what a person has approved comes next.
 
 - `cmd/mail-mcp`: the server. Configuration from the environment (see the top of
   `cmd/mail-mcp/main.go`); applies the schema (`internal/store/migrations`) at start.
@@ -24,6 +23,15 @@ The signature is checked before the body is read. 200 with `{"stored": true, "ne
 means the mail is in the database; anything else means it is not, and the sender must
 try again. Trying again is safe: a mail is known by its envelope, its stable headers and
 its body, not by the trace headers that differ on each attempt.
+
+## Reading over MCP
+On at the path of `PUBLIC_URL` (Streamable HTTP, stateless) with three read-only tools:
+`mail_list`, `mail_search` and `mail_read`. A caller needs an access token from `ISSUER`
+for this URL (`aud`), a group in `ALLOWED_GROUPS` and a `sub` in `ALLOWED_SUBJECTS`.
+
+What a sender wrote stands between `<untrusted-content>` markers with a number that is new
+in each answer, without characters a person wouldn't see. That is a hint to the agent, not
+a guard. Quarantined mail isn't shown, not even that it exists.
 
 ## Quarantine
 A mail is kept, but marked, unless all of this holds: it was sent to `MAILBOX`; the first
