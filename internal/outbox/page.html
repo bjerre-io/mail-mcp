@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{if .Item}}{{.Item.Subject}}{{else}}Outbox{{end}}</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main>
+{{with .Said}}<p class="said">{{.}}</p>{{end}}
+{{if .Item}}{{with .Item}}
+<p><a href="/">All mails</a></p>
+<h1>{{state .State}}</h1>
+{{with .Problem}}<p class="warn">{{.}}</p>{{end}}
+<dl>
+<dt>To</dt><dd class="to">{{.To}}</dd>
+<dt>From</dt><dd>{{$.Sender}}</dd>
+<dt>Subject</dt><dd>{{.Subject}}</dd>
+<dt>Asked</dt><dd>{{time .AskedAt}}</dd>
+{{with .Note}}<dt>Your note</dt><dd>{{.}}</dd>{{end}}
+</dl>
+{{if and .FirstTime $.Open}}<p class="warn">First mail to this address.</p>{{end}}
+<h2>Text, {{len (runes .Body)}} characters</h2>
+<pre class="mail">{{.Body}}</pre>
+{{end}}
+{{if .Send}}
+<form method="post" action="/{{.Item.ID}}/send"><input type="hidden" name="token" value="{{.Token}}">
+<button class="send">{{if eq .Item.State "waiting"}}Send{{else}}Send again{{end}}</button></form>
+{{end}}
+{{if .Settle}}
+<form method="post" action="/{{.Item.ID}}/was-sent"><input type="hidden" name="token" value="{{.Token}}">
+<button>It was sent</button></form>
+{{end}}
+{{if .Reject}}
+<form method="post" action="/{{.Item.ID}}/reject"><input type="hidden" name="token" value="{{.Token}}">
+<label for="note">Note to the agent, if you want</label>
+<textarea id="note" name="note" rows="3" maxlength="1000"></textarea>
+<button>Reject</button></form>
+{{end}}
+{{with .Letter}}
+<h2>The mail it answers</h2>
+<dl><dt>From</dt><dd>{{line .From}}</dd><dt>Subject</dt><dd>{{line .Subject}}</dd></dl>
+<pre class="old">{{shown .Text}}{{if gt .Length (len (runes .Text))}}
+…{{end}}</pre>
+{{end}}
+{{else}}
+<h1>Outbox</h1>
+{{range .Items}}
+<a class="row" href="/{{.ID}}"><span class="state {{.State}}">{{state .State}}</span> <b>{{.Subject}}</b><br>{{.To}} <small>{{time .AskedAt}}</small></a>
+{{else}}<p>Nothing here.</p>{{end}}
+{{with .Held}}
+<h2>Held back this week</h2>
+<p>Mails that didn't come through an alias in the usual way. The agent doesn't see them. If SimpleLogin blocked a mail you sent here, its notice is one of them.</p>
+<ul>{{range .}}<li>{{line .Subject}}<br>{{line .From}} <small>{{time .ReceivedAt}}; {{.Reason}}</small></li>{{end}}</ul>
+{{end}}
+{{end}}
+</main>
+</body>
+</html>

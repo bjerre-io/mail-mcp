@@ -1,0 +1,219 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+const (
+	// Requests waiting at a time, so that nobody has to dig through a flood of them.
+	waitingMax = 20
+	// Mails sent in 24 hours, as a backstop.
+	sendsPerDay = 50
+)
+
+// States of a request, as they count now.
+const (
+	Waiting  = "waiting"
+	Expired  = "expired" // nobody decided in time
+	Sending  = "sending"
+	Sent     = "sent"
+	Failed   = "failed" // it was certainly not sent
+	Unsure   = "unsure" // it may have been sent
+	Rejected = "rejected"
+	Replaced = "replaced" // by a later request of the agent's
+)
+
+var (
+	// ErrState: the request isn't in a state that allows this.
+	ErrState = errors.New("the request is not waiting")
+	// ErrFull: too many requests are waiting.
+	ErrFull = errors.New("too many requests are waiting")
+	// ErrDayLimit: too many mails were sent in the last 24 hours.
+	ErrDayLimit = errors.New("too many mails today")
+)
+
+// stateNow: a request can be approved for 48 hours, and 2 minutes are far longer than
+// sending takes. Nothing has to run for a request to expire, or for a sending that was cut
+// off (a crash, the database gone) to be known as one.
+const stateNow = `(CASE
+	WHEN state = 'waiting' AND asked_at < now() - interval '48 hours' THEN 'expired'
+	WHEN state = 'sending' AND tried_at < now() - interval '2 minutes' THEN 'unsure'
+	ELSE state END)`
+
+// Request is a mail the agent wants to send.
+type Request struct {
+	To, Subject, Body          string
+	Answers                    int64 // the mail it answers; 0: none
+	MessageID, InReplyTo, Refs string
+	Replaces                   int64 // an earlier request that this one takes the place of; 0: none
+}
+
+// Ask puts a request in the outbox and returns its id. Nothing is sent.
+func (s *Store) Ask(ctx context.Context, r Request) (id int64, err error) {
+	err = s.small(ctx, func(ctx context.Context) error {
+		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			if r.Replaces != 0 {
+				t, err := tx.Exec(ctx, `UPDATE outbox SET state = 'replaced', decided_at = now()
+					WHERE id = $1 AND `+stateNow+` IN ('waiting', 'expired', 'rejected', 'failed')`, r.Replaces)
+				if err != nil {
+					return err
+				}
+				if t.RowsAffected() == 0 {
+					return ErrState
+				}
+			}
+			var waiting int
+			if err := tx.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE `+stateNow+` = 'waiting'`).Scan(&waiting); err != nil {
+				return err
+			}
+			if waiting >= waitingMax {
+				return ErrFull
+			}
+			return tx.QueryRow(ctx, `INSERT INTO outbox (recipient, subject, body, answers, message_id, in_reply_to, refs)
+				VALUES ($1, $2, $3, NULLIF($4::bigint, 0), $5, $6, $7) RETURNING id`,
+				r.To, r.Subject, r.Body, r.Answers, r.MessageID, r.InReplyTo, r.Refs).Scan(&id)
+		})
+	})
+	return id, err
+}
+
+// Item is a request with what became of it.
+type Item struct {
+	ID                         int64
+	AskedAt                    time.Time
+	To, Subject, Body          string
+	Answers                    int64
+	MessageID, InReplyTo, Refs string
+	State, Note, Problem       string
+	DecidedAt                  *time.Time
+	FirstTime                  bool // nothing was sent to this address before
+}
+
+const itemColumns = `id, asked_at, recipient, subject, body, coalesce(answers, 0), message_id, in_reply_to, refs,
+	` + stateNow + `, note, problem, decided_at,
+	NOT EXISTS (SELECT 1 FROM outbox AS o WHERE o.recipient = outbox.recipient AND o.state = 'sent' AND o.id <> outbox.id)`
+
+// Outbox returns the newest n requests, those that somebody has to look at first.
+func (s *Store) Outbox(ctx context.Context, n int) (items []Item, err error) {
+	err = s.small(ctx, func(ctx context.Context) error {
+		rows, err := s.pool.Query(ctx, `SELECT `+itemColumns+` FROM outbox
+			ORDER BY `+stateNow+` IN ('waiting', 'failed', 'unsure', 'sending') DESC, id DESC LIMIT $1`, n)
+		if err != nil {
+			return err
+		}
+		items, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Item])
+		return err
+	})
+	return items, err
+}
+
+// Request returns one request, or ErrNotFound.
+func (s *Store) Request(ctx context.Context, id int64) (*Item, error) {
+	return s.item(ctx, `SELECT `+itemColumns+` FROM outbox WHERE id = $1`, ErrNotFound, id)
+}
+
+func (s *Store) item(ctx context.Context, sql string, none error, args ...any) (item *Item, err error) {
+	err = s.small(ctx, func(ctx context.Context) error {
+		rows, err := s.pool.Query(ctx, sql, args...)
+		if err != nil {
+			return err
+		}
+		item, err = pgx.CollectExactlyOneRow(rows, pgx.RowToAddrOfStructByPos[Item])
+		if errors.Is(err, pgx.ErrNoRows) {
+			return none
+		}
+		return err
+	})
+	return item, err
+}
+
+// StartSending notes that the request is being sent, before anything is, and returns what
+// to send. Only one caller gets it: a second click finds the request in another state.
+func (s *Store) StartSending(ctx context.Context, id int64) (*Item, error) {
+	var today int
+	if err := s.small(ctx, func(ctx context.Context) error {
+		return s.pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE tried_at > now() - interval '1 day'`).Scan(&today)
+	}); err != nil {
+		return nil, err
+	}
+	if today >= sendsPerDay {
+		return nil, ErrDayLimit
+	}
+	return s.item(ctx, `UPDATE outbox SET state = 'sending', tried_at = now(), decided_at = now(), problem = ''
+		WHERE id = $1 AND `+stateNow+` IN ('waiting', 'failed', 'unsure') AND asked_at > now() - interval '48 hours'
+		RETURNING `+itemColumns, ErrState, id)
+}
+
+// Sending has ended: state is Sent, Failed or Unsure.
+func (s *Store) EndSending(ctx context.Context, id int64, state, problem string) error {
+	return s.change(ctx, `UPDATE outbox SET state = $2, problem = $3 WHERE id = $1 AND state = 'sending'`, id, state, problem)
+}
+
+// Reject keeps the request from being sent; the agent can read the note.
+func (s *Store) Reject(ctx context.Context, id int64, note string) error {
+	return s.change(ctx, `UPDATE outbox SET state = 'rejected', note = $2, decided_at = now()
+		WHERE id = $1 AND `+stateNow+` IN ('waiting', 'failed')`, id, note)
+}
+
+// WasSent settles a request of which nobody knew whether it was sent.
+func (s *Store) WasSent(ctx context.Context, id int64) error {
+	return s.change(ctx, `UPDATE outbox SET state = 'sent' WHERE id = $1 AND `+stateNow+` = 'unsure'`, id)
+}
+
+func (s *Store) change(ctx context.Context, sql string, args ...any) error {
+	return s.small(ctx, func(ctx context.Context) error {
+		t, err := s.pool.Exec(ctx, sql, args...)
+		if err == nil && t.RowsAffected() == 0 {
+			return ErrState
+		}
+		return err
+	})
+}
+
+// Letter is what an answer to a mail needs from it. All of it is the sender's words.
+type Letter struct {
+	Alias, From, Subject, Headers, MessageID, Refs string
+}
+
+// Letter returns ErrNotFound for a mail the agent may not see.
+func (s *Store) Letter(ctx context.Context, id int64) (*Letter, error) {
+	var l Letter
+	err := s.read(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `SELECT coalesce(alias, ''), from_header, subject, headers, message_id, refs
+			FROM message WHERE `+visible+` AND id = $1`, id).Scan(&l.Alias, &l.From, &l.Subject, &l.Headers, &l.MessageID, &l.Refs)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &l, nil
+}
+
+// Held is a quarantined mail, for the owner.
+type Held struct {
+	ReceivedAt            time.Time
+	From, Subject, Reason string
+}
+
+// Quarantined returns the last week's quarantined mails, n at most: SimpleLogin's notice
+// that it blocked a mail of the agent's is one of them.
+func (s *Store) Quarantined(ctx context.Context, n int) (held []Held, err error) {
+	err = s.small(ctx, func(ctx context.Context) error {
+		rows, err := s.pool.Query(ctx, `SELECT received_at, left(from_header, 200), left(subject, 200), quarantine
+			FROM message WHERE quarantine IS NOT NULL AND received_at > now() - interval '7 days'
+			ORDER BY id DESC LIMIT $1`, n)
+		if err != nil {
+			return err
+		}
+		held, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Held])
+		return err
+	})
+	return held, err
+}

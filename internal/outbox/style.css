@@ -1,0 +1,22 @@
+:root { color-scheme: light dark; --line: #8886; --warn: #b45309; --go: #15803d; }
+* { box-sizing: border-box; }
+body { margin: 0; font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 44rem; margin: 0 auto; padding: 1rem; overflow-wrap: anywhere; }
+h1 { font-size: 1.5rem; margin: .5rem 0; }
+h2 { font-size: 1.1rem; margin: 1.5rem 0 .5rem; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; margin: 1rem 0; }
+dt { opacity: .7; }
+dd { margin: 0; }
+.to { font-weight: 700; font-size: 1.15rem; }
+pre { white-space: pre-wrap; font: inherit; margin: 0; padding: 1rem; border: 1px solid var(--line); border-radius: .5rem; }
+.old { opacity: .75; }
+.warn, .said { border-left: 4px solid var(--warn); padding: .5rem 1rem; }
+.said { border-color: var(--go); }
+form { margin: 1rem 0; }
+label { display: block; }
+textarea { width: 100%; font: inherit; padding: .5rem; }
+button { font: inherit; padding: .7rem 1.4rem; border: 1px solid var(--line); border-radius: .5rem; cursor: pointer; }
+.send { background: var(--go); color: #fff; border-color: var(--go); font-weight: 700; }
+.row { display: block; padding: .75rem 0; border-bottom: 1px solid var(--line); color: inherit; text-decoration: none; }
+.state { font-size: .8rem; border: 1px solid var(--line); border-radius: 1rem; padding: .1rem .6rem; }
+.waiting, .failed, .unsure { border-color: var(--warn); }

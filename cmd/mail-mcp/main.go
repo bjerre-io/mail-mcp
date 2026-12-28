@@ -1,6 +1,8 @@
 // mail-mcp: the mailbox of an agent, behind SimpleLogin and Cloudflare Email Routing.
 // The mail-in Worker posts each mail to /mail-in, and it is kept in Postgres; the agent
-// reads it over MCP (Streamable HTTP). /mail-wait tells its hook that there is new mail. Configuration from the environment:
+// reads it over MCP (Streamable HTTP). /mail-wait tells its hook that there is
+// new mail. What the agent wants to send waits in the outbox until its owner sends it from
+// a page of their own. Configuration from the environment:
 //
 //	LISTEN             127.0.0.1:8111
 //	DATABASE_URL       host=... dbname=mail_mcp user=mail_mcp (password: PGPASSWORD)
@@ -16,6 +18,18 @@
 //	JWKS_URL           the issuer's keys (default: ISSUER with oidc/certs, as Rauthy has it)
 //	ALLOWED_GROUPS     comma-separated; one of them is needed
 //	ALLOWED_SUBJECTS   comma-separated: the only people let in, by their tokens' sub
+//
+// Sending, off unless OUTBOX_URL is set; then all of these have to be there too, and
+// reading has to be on:
+//
+//	OUTBOX_URL           https://outbox.example.com (the page's public address)
+//	OUTBOX_LISTEN        127.0.0.1:8112; only an oauth2-proxy may reach it, which signs
+//	                     people in and says who it is in X-Forwarded-User. One of
+//	                     ALLOWED_SUBJECTS gets in
+//	SENDER               the alias that mail goes out as
+//	SIMPLELOGIN_API_KEY  for the reverse aliases (SIMPLELOGIN_URL: https://app.simplelogin.io)
+//	SMTP_ADDR            mail.smtp2go.com:2525, with STARTTLS
+//	SMTP_USERNAME, SMTP_PASSWORD
 package main
 
 import (
@@ -35,6 +49,9 @@ import (
 	"github.com/bjerre-io/mail-mcp/internal/auth"
 	"github.com/bjerre-io/mail-mcp/internal/ingest"
 	"github.com/bjerre-io/mail-mcp/internal/origin"
+	"github.com/bjerre-io/mail-mcp/internal/outbox"
+	"github.com/bjerre-io/mail-mcp/internal/simplelogin"
+	"github.com/bjerre-io/mail-mcp/internal/smtpout"
 	"github.com/bjerre-io/mail-mcp/internal/store"
 	"github.com/bjerre-io/mail-mcp/internal/tools"
 	"github.com/bjerre-io/mail-mcp/internal/wait"
@@ -91,33 +108,110 @@ func run(ctx context.Context, log *slog.Logger) error {
 
 	mux := http.NewServeMux()
 	mux.Handle("POST /mail-in", in)
-	if public := os.Getenv("PUBLIC_URL"); public != "" {
+	subjects := list(os.Getenv("ALLOWED_SUBJECTS"))
+	out, page, err := sending(db, subjects, log)
+	if err != nil {
+		return err
+	}
+	public := os.Getenv("PUBLIC_URL")
+	if out != nil && public == "" {
+		return errors.New("OUTBOX_URL is set, but PUBLIC_URL is not")
+	}
+	if public != "" {
 		issuer := os.Getenv("ISSUER")
-		if err := addMCP(ctx, mux, db, log, auth.Config{
+		if err := addMCP(ctx, mux, db, out, log, auth.Config{
 			Issuer:   issuer,
 			JWKSURL:  env("JWKS_URL", strings.TrimSuffix(issuer, "/")+"/oidc/certs"),
 			Audience: public,
 			Groups:   list(os.Getenv("ALLOWED_GROUPS")),
-			Subjects: list(os.Getenv("ALLOWED_SUBJECTS")),
+			Subjects: subjects,
 		}, nil); err != nil {
 			return err
 		}
 	} else {
 		log.Warn("PUBLIC_URL is not set: the agent can't read")
 	}
-	srv := &http.Server{
-		Handler:           mux,
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       time.Minute,
-		IdleTimeout:       2 * time.Minute,
-		MaxHeaderBytes:    16 << 10,
+	// Longer than sending a mail takes.
+	const grace = time.Minute
+	sites := []site{{env("LISTEN", "127.0.0.1:8111"), mux}}
+	if page != nil {
+		sites = append(sites, site{env("OUTBOX_LISTEN", "127.0.0.1:8112"), page})
 	}
-	ln, err := net.Listen("tcp", env("LISTEN", "127.0.0.1:8111"))
-	if err != nil {
-		return err
+	return serveAll(ctx, sites, grace, log)
+}
+
+type site struct {
+	addr    string
+	handler http.Handler
+}
+
+// serveAll runs until ctx ends or one of the sites fails; then all of them stop.
+func serveAll(ctx context.Context, sites []site, grace time.Duration, log *slog.Logger) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var lns []net.Listener
+	for _, s := range sites {
+		ln, err := net.Listen("tcp", s.addr)
+		if err != nil {
+			for _, l := range lns {
+				l.Close()
+			}
+			return err
+		}
+		lns = append(lns, ln)
 	}
-	log.Info("listening", "addr", ln.Addr().String(), "version", version)
-	return serve(ctx, srv, ln, 25*time.Second)
+	ended := make(chan error, len(sites))
+	for i, s := range sites {
+		log.Info("listening", "addr", lns[i].Addr().String(), "version", version)
+		go func() {
+			err := serve(ctx, &http.Server{
+				Handler:           s.handler,
+				ReadHeaderTimeout: 10 * time.Second,
+				ReadTimeout:       time.Minute,
+				IdleTimeout:       2 * time.Minute,
+				MaxHeaderBytes:    32 << 10, // the proxy's headers are large
+			}, lns[i], grace)
+			cancel()
+			ended <- err
+		}()
+	}
+	var errs []error
+	for range sites {
+		errs = append(errs, <-ended)
+	}
+	return errors.Join(errs...)
+}
+
+// sending returns what the tools need to ask for a mail to be sent, and the page where
+// the owner sends it; both nil when it is off.
+func sending(db *store.Store, owners []string, log *slog.Logger) (*tools.Outbox, http.Handler, error) {
+	public := strings.TrimSuffix(os.Getenv("OUTBOX_URL"), "/")
+	if public == "" {
+		return nil, nil, nil
+	}
+	for _, k := range []string{"SENDER", "SIMPLELOGIN_API_KEY", "SMTP_ADDR", "SMTP_USERNAME", "SMTP_PASSWORD"} {
+		if os.Getenv(k) == "" {
+			return nil, nil, fmt.Errorf("OUTBOX_URL is set, but %s is not", k)
+		}
+	}
+	if len(owners) == 0 {
+		return nil, nil, errors.New("OUTBOX_URL is set, but ALLOWED_SUBJECTS is not")
+	}
+	contacts := &simplelogin.Client{
+		URL:     env("SIMPLELOGIN_URL", "https://app.simplelogin.io"),
+		Key:     os.Getenv("SIMPLELOGIN_API_KEY"),
+		Mailbox: os.Getenv("MAILBOX"),
+		Sender:  os.Getenv("SENDER"),
+		Domains: list(env("FORWARDER_DOMAINS", "simplelogin.co")),
+	}
+	relay := &smtpout.Relay{
+		Addr:     os.Getenv("SMTP_ADDR"),
+		Username: os.Getenv("SMTP_USERNAME"),
+		Password: os.Getenv("SMTP_PASSWORD"),
+		From:     os.Getenv("MAILBOX"),
+	}
+	page := &outbox.Page{Store: db, Contacts: contacts, Relay: relay, Owners: owners, Sender: contacts.Sender, Log: log}
+	return &tools.Outbox{Store: db, Contacts: contacts, URL: public, Sender: contacts.Sender}, page.Handler(), nil
 }
 
 type mailbox interface {
@@ -128,7 +222,7 @@ type mailbox interface {
 // addMCP adds the MCP endpoint at PUBLIC_URL's path, behind the token check, /mail-wait
 // on the same host, and the
 // public metadata that tells a client where to sign in. keys is for tests (nil: JWKSURL).
-func addMCP(ctx context.Context, mux *http.ServeMux, box mailbox, log *slog.Logger, cfg auth.Config, keys jwt.Keyfunc) error {
+func addMCP(ctx context.Context, mux *http.ServeMux, box mailbox, out *tools.Outbox, log *slog.Logger, cfg auth.Config, keys jwt.Keyfunc) error {
 	u, err := url.Parse(cfg.Audience)
 	if err != nil || u.Host == "" || len(u.Path) < 2 || strings.HasSuffix(u.Path, "/") {
 		return fmt.Errorf("PUBLIC_URL %q: need a URL with a path, without a / at the end", cfg.Audience)
@@ -145,7 +239,7 @@ func addMCP(ctx context.Context, mux *http.ServeMux, box mailbox, log *slog.Logg
 		BearerMethodsSupported: []string{"header"},
 		ResourceName:           "Mailbox",
 	}))
-	server := tools.NewServer(box, u.Scheme+"://"+u.Host+wait.Path, version, log)
+	server := tools.NewServer(box, u.Scheme+"://"+u.Host+wait.Path, out, version, log)
 	server.AddReceivingMiddleware(endListens(ctx))
 	// Requests come over loopback with the public host name, which the SDK's guard against
 	// DNS rebinding would refuse; every request needs a token anyway.

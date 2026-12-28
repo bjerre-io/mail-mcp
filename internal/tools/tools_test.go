@@ -23,12 +23,14 @@ type session struct {
 	log *bytes.Buffer
 }
 
-func connect(t *testing.T, box Mailbox) *session {
+func connect(t *testing.T, box Mailbox) *session { return connectOut(t, box, nil) }
+
+func connectOut(t *testing.T, box Mailbox, out *Outbox) *session {
 	t.Helper()
 	var log bytes.Buffer
 	ctx := context.Background()
 	ct, st := mcp.NewInMemoryTransports()
-	srv := NewServer(box, "https://api.example.com/mail-wait", "test", slog.New(slog.NewTextHandler(&log, nil)))
+	srv := NewServer(box, "https://api.example.com/mail-wait", out, "test", slog.New(slog.NewTextHandler(&log, nil)))
 	if _, err := srv.Connect(ctx, st, nil); err != nil {
 		t.Fatal(err)
 	}

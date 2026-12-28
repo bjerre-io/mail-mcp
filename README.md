@@ -4,7 +4,8 @@ The mailbox of a personal agent, without a mail server. Mail comes in through
 SimpleLogin aliases and Cloudflare Email Routing; a Cloudflare Email Worker posts each
 mail here and it is kept in PostgreSQL.
 
-The agent reads it over MCP. Sending what a person has approved comes next.
+The agent reads it over MCP. What it wants to send waits in an outbox, until the mailbox's
+owner reads it on a page of their own and sends it.
 
 - `cmd/mail-mcp`: the server. Configuration from the environment (see the top of
   `cmd/mail-mcp/main.go`); applies the schema (`internal/store/migrations`) at start.
@@ -42,6 +43,22 @@ nothing else, and only its hash is kept.
 
 A mail is new until the agent marks it with `mail_seen`. It is announced once, and once more
 if it isn't marked within 10 minutes; there is at most one wake-up in 2 minutes and 60 a day.
+
+## Sending
+On when `OUTBOX_URL` is set. No tool sends:
+
+1. `mail_request_send` stores a finished plain-text mail to one address, or an answer to a
+   mail, and returns a link. The text never changes after that; a change is a new request.
+2. The owner opens the link: a second listener (`OUTBOX_LISTEN`), which only an oauth2-proxy
+   may reach. It lets in who is in `ALLOWED_SUBJECTS`, by the proxy's `X-Forwarded-User`.
+   They see the real recipient and the whole text, and send or reject it.
+3. mail-mcp asks SimpleLogin for the recipient's reverse alias under `SENDER` and hands the
+   mail to the relay, from `MAILBOX`. The sending code takes no other kind of recipient.
+4. `outbox_status` tells the agent what became of it, with the owner's note.
+
+A request expires after 48 hours; 20 can wait at a time, and 50 mails go out in a day at
+most. A mail is marked as being sent before the relay is called, so it is never sent twice
+by itself. If the relay's answer is lost, the page says so and the owner decides.
 
 ## Quarantine
 A mail is kept, but marked, unless all of this holds: it was sent to `MAILBOX`; the first

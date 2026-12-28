@@ -82,7 +82,7 @@ func TestInAndOut(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.Handle("POST /mail-in", in)
 	cfg := auth.Config{Issuer: "https://auth.example.com/", Audience: public, Groups: []string{"mail"}, Subjects: []string{"owner"}}
-	if err := addMCP(ctx, mux, db, log, cfg, func(*jwt.Token) (any, error) { return &key.PublicKey, nil }); err != nil {
+	if err := addMCP(ctx, mux, db, nil, log, cfg, func(*jwt.Token) (any, error) { return &key.PublicKey, nil }); err != nil {
 		t.Fatal(err)
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -262,9 +262,53 @@ func send(t *testing.T, c *http.Client, r *http.Request) (int, http.Header, stri
 func TestPublicURL(t *testing.T) {
 	for _, u := range []string{"", "/mcp/mail", "https://api.example.com", "https://api.example.com/", "https://api.example.com/mcp/mail/"} {
 		cfg := auth.Config{Issuer: "https://auth.example.com/", Audience: u, Groups: []string{"mail"}, Subjects: []string{"owner"}}
-		err := addMCP(t.Context(), http.NewServeMux(), nil, slog.New(slog.DiscardHandler), cfg, func(*jwt.Token) (any, error) { return nil, nil })
+		err := addMCP(t.Context(), http.NewServeMux(), nil, nil, slog.New(slog.DiscardHandler), cfg, func(*jwt.Token) (any, error) { return nil, nil })
 		if err == nil {
 			t.Errorf("PUBLIC_URL %q was taken", u)
 		}
+	}
+}
+
+func TestSendingSettings(t *testing.T) {
+	log := slog.New(slog.DiscardHandler)
+	if out, page, err := sending(nil, nil, log); out != nil || page != nil || err != nil {
+		t.Errorf("on without OUTBOX_URL: %v", err)
+	}
+	all := map[string]string{"OUTBOX_URL": "https://outbox.example.com/", "MAILBOX": "agent@mail.example.com", "SENDER": "agent@example.net",
+		"SIMPLELOGIN_API_KEY": "k", "SMTP_ADDR": "smtp.example.com:2525", "SMTP_USERNAME": "u", "SMTP_PASSWORD": "p"}
+	for k, v := range all {
+		t.Setenv(k, v)
+	}
+	out, page, err := sending(nil, []string{"owner"}, log)
+	if err != nil || page == nil || out.URL != "https://outbox.example.com" || out.Sender != "agent@example.net" {
+		t.Errorf("%+v, %v", out, err)
+	}
+	if _, _, err := sending(nil, nil, log); err == nil {
+		t.Error("on without an owner")
+	}
+	for _, k := range []string{"SENDER", "SIMPLELOGIN_API_KEY", "SMTP_ADDR", "SMTP_USERNAME", "SMTP_PASSWORD"} {
+		t.Setenv(k, "")
+		if _, _, err := sending(nil, []string{"owner"}, log); err == nil || !strings.Contains(err.Error(), k) {
+			t.Errorf("without %s: %v", k, err)
+		}
+		t.Setenv(k, all[k])
+	}
+}
+
+// When one site can't go on, the other stops too, and the service is started again.
+func TestServeAll(t *testing.T) {
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+	log := slog.New(slog.DiscardHandler)
+	if err := serveAll(t.Context(), []site{{"127.0.0.1:0", nil}, {taken.Addr().String(), nil}}, time.Second, log); err == nil {
+		t.Error("runs without one of its ports")
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	stop()
+	if err := serveAll(ctx, []site{{"127.0.0.1:0", nil}, {"127.0.0.1:0", nil}}, time.Second, log); err != nil {
+		t.Error(err)
 	}
 }
