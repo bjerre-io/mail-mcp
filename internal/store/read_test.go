@@ -21,7 +21,7 @@ func TestSlowReads(t *testing.T) {
 	defer s.Close()
 
 	const n = 2 * readers
-	started, ended := make(chan struct{}, n), make(chan error, n)
+	started, ended := make(chan struct{}, n+1), make(chan error, n)
 	for range n {
 		go func() {
 			ended <- s.read(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -34,6 +34,12 @@ func TestSlowReads(t *testing.T) {
 	for range readers {
 		<-started
 	}
+	go s.small(ctx, func(ctx context.Context) error {
+		started <- struct{}{}
+		_, err := s.pool.Exec(ctx, "SELECT pg_sleep(3)")
+		return err
+	})
+	<-started
 	sctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	if _, fresh, err := s.Save(sctx, Mail{EnvelopeTo: "a@example.com", Parsed: &mailmsg.Message{}, Raw: []byte("x")}); err != nil || !fresh {

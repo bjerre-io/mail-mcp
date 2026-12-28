@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -167,7 +168,30 @@ func TestInAndOut(t *testing.T) {
 	// Arguments that don't fit the schema: the SDK's complaint isn't logged either.
 	client.CallTool(ctx, &mcp.CallToolParams{Name: "mail_search", Arguments: map[string]any{"query": 5, "Zebra": "zebra"}})
 
-	for _, w := range []string{"parcel", "PARCEL", "ann", "shop@", "Forwarded", "ebra", "owner", "eyJ"} {
+	// The agent fetches a waiting key, and its hook hears of the next mail as it arrives.
+	res, err = client.CallTool(ctx, &mcp.CallToolParams{Name: "mail_wait_key"})
+	if err != nil || res.IsError {
+		t.Fatalf("mail_wait_key: %v %v", res, err)
+	}
+	setup := res.Content[0].(*mcp.TextContent).Text
+	waitKey := regexp.MustCompile(`mw_[A-Za-z0-9_-]{43}`).FindString(setup)
+	if waitKey == "" || !strings.Contains(setup, "url='https://api.example.com/mail-wait'") {
+		t.Fatalf("setup: %s", setup)
+	}
+	ask := func(key, wait string) (int, string) {
+		r, _ := http.NewRequest("GET", url+"/mail-wait?wait="+wait, nil)
+		r.Header.Set("X-Mail-Wait-Key", key)
+		code, _, body := send(t, http.DefaultClient, r)
+		return code, body
+	}
+	if code, body := ask("", "0"); code != 401 {
+		t.Errorf("without the key: %d %s", code, body)
+	}
+	if code, body := ask(waitKey, "0"); code != 200 || body != "new-mail" {
+		t.Errorf("with a new mail: %d %q", code, body)
+	}
+
+	for _, w := range []string{waitKey, "mw_", "parcel", "PARCEL", "ann", "shop@", "Forwarded", "ebra", "owner", "eyJ"} {
 		if strings.Contains(logged.String(), w) {
 			t.Errorf("the log has %q: %s", w, logged.String())
 		}
@@ -197,6 +221,12 @@ func TestInAndOut(t *testing.T) {
 			t.Fatalf("status %d, no acknowledgement: %v\n%s", open.StatusCode, err, got)
 		}
 	}
+	waited := make(chan int, 1)
+	go func() {
+		code, _ := ask(waitKey, "50")
+		waited <- code
+	}()
+	time.Sleep(300 * time.Millisecond)
 	begin := time.Now()
 	stop()
 	select {
@@ -206,6 +236,9 @@ func TestInAndOut(t *testing.T) {
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("the server doesn't stop")
+	}
+	if code := <-waited; code != 204 {
+		t.Errorf("the waiting request ended with %d", code)
 	}
 	if rest, err := io.ReadAll(stream); err != nil || !strings.Contains(string(rest), `"result"`) {
 		t.Errorf("the open request ended with %q, %v", rest, err)

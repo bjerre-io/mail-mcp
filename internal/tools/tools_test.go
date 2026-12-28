@@ -28,7 +28,7 @@ func connect(t *testing.T, box Mailbox) *session {
 	var log bytes.Buffer
 	ctx := context.Background()
 	ct, st := mcp.NewInMemoryTransports()
-	srv := NewServer(box, "test", slog.New(slog.NewTextHandler(&log, nil)))
+	srv := NewServer(box, "https://api.example.com/mail-wait", "test", slog.New(slog.NewTextHandler(&log, nil)))
 	if _, err := srv.Connect(ctx, st, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -308,6 +308,8 @@ type fake struct {
 func (f fake) List(context.Context, store.Query) ([]store.Head, bool, error) {
 	return nil, false, f.err
 }
+func (f fake) MarkSeen(context.Context, []int64) ([]int64, error)         { return nil, f.err }
+func (f fake) NewWaitKey(context.Context) (string, error)                 { return "", f.err }
 func (f fake) Read(context.Context, int64, int, int) (*store.Full, error) { return f.full, f.err }
 
 // What goes wrong in the database is for the log only.
@@ -328,7 +330,7 @@ func TestFailure(t *testing.T) {
 	}
 }
 
-// Only reading, and marked so: a client may let these run without asking.
+// The reading tools are marked so: a client may let them run without asking. No others are.
 func TestTools(t *testing.T) {
 	r, err := connect(t, fake{}).c.ListTools(context.Background(), nil)
 	if err != nil {
@@ -337,11 +339,11 @@ func TestTools(t *testing.T) {
 	var names []string
 	for _, tool := range r.Tools {
 		names = append(names, tool.Name)
-		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
-			t.Errorf("%s isn't marked as reading only", tool.Name)
+		if reads := tool.Name != "mail_seen" && tool.Name != "mail_wait_key"; tool.Annotations == nil || tool.Annotations.ReadOnlyHint != reads {
+			t.Errorf("%s: marked as reading only: %v", tool.Name, !reads)
 		}
 	}
-	if got := strings.Join(names, ","); got != "mail_list,mail_read,mail_search" {
+	if got := strings.Join(names, ","); got != "mail_list,mail_read,mail_search,mail_seen,mail_wait_key" {
 		t.Errorf("tools: %s", got)
 	}
 }

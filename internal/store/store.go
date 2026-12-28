@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/bjerre-io/mail-mcp/internal/mailmsg"
@@ -25,6 +26,12 @@ const RawFor = 90 * 24 * time.Hour
 type Store struct {
 	pool    *pgxpool.Pool
 	readers chan struct{}
+	one     chan struct{} // see small
+	bell    bell
+
+	keyMu    sync.Mutex
+	keyHash  []byte // the waiting key's, as the database had it; nil: there is none
+	keyUntil time.Time
 }
 
 // Open connects and migrates to the latest schema.
@@ -42,7 +49,7 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 		pool.Close()
 		return nil, err
 	}
-	return &Store{pool: pool, readers: make(chan struct{}, readers)}, nil
+	return &Store{pool: pool, readers: make(chan struct{}, readers), one: make(chan struct{}, 1)}, nil
 }
 
 func (s *Store) Close() { s.pool.Close() }
@@ -92,6 +99,9 @@ func (s *Store) Save(ctx context.Context, m Mail) (id int64, fresh bool, err err
 		p.From, p.To, p.Cc, p.Subject, p.Date, p.MessageID, p.InReplyTo, p.References, p.HeaderText, p.Text,
 		string(att), len(m.Raw), m.Raw).Scan(&id)
 	if err == nil {
+		if m.Quarantine == "" {
+			s.bell.ring()
+		}
 		return id, true, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {

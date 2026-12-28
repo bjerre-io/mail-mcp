@@ -1,6 +1,6 @@
 // mail-mcp: the mailbox of an agent, behind SimpleLogin and Cloudflare Email Routing.
 // The mail-in Worker posts each mail to /mail-in, and it is kept in Postgres; the agent
-// reads it over MCP (Streamable HTTP). Configuration from the environment:
+// reads it over MCP (Streamable HTTP). /mail-wait tells its hook that there is new mail. Configuration from the environment:
 //
 //	LISTEN             127.0.0.1:8111
 //	DATABASE_URL       host=... dbname=mail_mcp user=mail_mcp (password: PGPASSWORD)
@@ -8,7 +8,7 @@
 //	MAILBOX            the agent's address, the only one mail is expected for
 //	FORWARDER_DOMAINS  simplelogin.co (comma-separated: where SimpleLogin forwards from)
 //
-// Reading, off unless PUBLIC_URL is set; then ISSUER, ALLOWED_GROUPS and ALLOWED_SUBJECTS
+// Reading and /mail-wait, off unless PUBLIC_URL is set; then ISSUER, ALLOWED_GROUPS and ALLOWED_SUBJECTS
 // have to be there too:
 //
 //	PUBLIC_URL         https://api.example.com/mcp/mail (the MCP endpoint, and the tokens' audience)
@@ -37,6 +37,7 @@ import (
 	"github.com/bjerre-io/mail-mcp/internal/origin"
 	"github.com/bjerre-io/mail-mcp/internal/store"
 	"github.com/bjerre-io/mail-mcp/internal/tools"
+	"github.com/bjerre-io/mail-mcp/internal/wait"
 	"github.com/golang-jwt/jwt/v5"
 	mcpauth "github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -119,9 +120,15 @@ func run(ctx context.Context, log *slog.Logger) error {
 	return serve(ctx, srv, ln, 25*time.Second)
 }
 
-// addMCP adds the MCP endpoint at PUBLIC_URL's path, behind the token check, and the
+type mailbox interface {
+	tools.Mailbox
+	wait.Store
+}
+
+// addMCP adds the MCP endpoint at PUBLIC_URL's path, behind the token check, /mail-wait
+// on the same host, and the
 // public metadata that tells a client where to sign in. keys is for tests (nil: JWKSURL).
-func addMCP(ctx context.Context, mux *http.ServeMux, box tools.Mailbox, log *slog.Logger, cfg auth.Config, keys jwt.Keyfunc) error {
+func addMCP(ctx context.Context, mux *http.ServeMux, box mailbox, log *slog.Logger, cfg auth.Config, keys jwt.Keyfunc) error {
 	u, err := url.Parse(cfg.Audience)
 	if err != nil || u.Host == "" || len(u.Path) < 2 || strings.HasSuffix(u.Path, "/") {
 		return fmt.Errorf("PUBLIC_URL %q: need a URL with a path, without a / at the end", cfg.Audience)
@@ -138,13 +145,16 @@ func addMCP(ctx context.Context, mux *http.ServeMux, box tools.Mailbox, log *slo
 		BearerMethodsSupported: []string{"header"},
 		ResourceName:           "Mailbox",
 	}))
-	server := tools.NewServer(box, version, log)
+	server := tools.NewServer(box, u.Scheme+"://"+u.Host+wait.Path, version, log)
 	server.AddReceivingMiddleware(endListens(ctx))
 	// Requests come over loopback with the public host name, which the SDK's guard against
 	// DNS rebinding would refuse; every request needs a token anyway.
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{Stateless: true, DisableLocalhostProtection: true})
 	mux.Handle(u.Path, verifier.Middleware(u.Scheme+"://"+u.Host+metadata)(http.MaxBytesHandler(handler, maxRequest)))
+	waiting := wait.New(ctx, box, log)
+	go waiting.Watch(time.Minute)
+	mux.Handle("GET "+wait.Path, waiting)
 	return nil
 }
 

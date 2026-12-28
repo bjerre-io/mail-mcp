@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// visible is what the agent may see. Every query in this file has it.
+// visible is what the agent may see. Every query for the agent has it.
 const visible = `quarantine IS NULL`
 
 const (
@@ -39,13 +39,15 @@ type Head struct {
 	From        string
 	Subject     string
 	Attachments int
-	Length      int // characters of text
+	Length      int  // characters of text
+	New         bool // not marked as handled
 }
 
 type Query struct {
 	Before int64    // only mails with a lower id; 0: from the newest
 	Alias  string   // only mails written to this address; "": any
 	Words  []string // each has to be somewhere in the mail, capitals or not
+	New    bool     // only mails not marked as handled
 	Limit  int
 }
 
@@ -60,16 +62,17 @@ func (s *Store) List(ctx context.Context, q Query) (heads []Head, more bool, err
 		// database's own is.
 		rows, err := tx.Query(ctx, `
 			SELECT id, received_at, left(coalesce(alias, ''), $5), left(from_header, $5), left(subject, $5),
-			       jsonb_array_length(attachments), char_length(body)
+			       jsonb_array_length(attachments), char_length(body), seen_at IS NULL
 			FROM message
 			WHERE `+visible+` AND ($1::bigint = 0 OR id < $1::bigint) AND ($2 = '' OR alias = lower($2))
+			  AND (NOT $6 OR seen_at IS NULL)
 			  AND NOT EXISTS (
 				SELECT 1 FROM unnest($3::text[]) AS w (word)
 				WHERE strpos(lower(concat_ws(E'\n', from_header, alias, to_header, cc_header, subject, body,
 				                             jsonb_path_query_array(attachments, '$[*].name')::text) COLLATE "pg_c_utf8"),
 				             lower(word COLLATE "pg_c_utf8")) = 0)
 			ORDER BY id DESC
-			LIMIT $4`, q.Before, q.Alias, words, q.Limit+1, shortMax)
+			LIMIT $4`, q.Before, q.Alias, words, q.Limit+1, shortMax, q.New)
 		if err != nil {
 			return err
 		}

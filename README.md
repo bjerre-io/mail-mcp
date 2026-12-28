@@ -25,13 +25,23 @@ try again. Trying again is safe: a mail is known by its envelope, its stable hea
 its body, not by the trace headers that differ on each attempt.
 
 ## Reading over MCP
-On at the path of `PUBLIC_URL` (Streamable HTTP, stateless) with three read-only tools:
-`mail_list`, `mail_search` and `mail_read`. A caller needs an access token from `ISSUER`
+On at the path of `PUBLIC_URL` (Streamable HTTP, stateless) with three read-only tools,
+`mail_list`, `mail_search` and `mail_read`, and two for new mail (below). A caller needs an access token from `ISSUER`
 for this URL (`aud`), a group in `ALLOWED_GROUPS` and a `sub` in `ALLOWED_SUBJECTS`.
 
 What a sender wrote stands between `<untrusted-content>` markers with a number that is new
 in each answer, without characters a person wouldn't see. That is a hint to the agent, not
 a guard. Quarantined mail isn't shown, not even that it exists.
+
+## New mail
+Nothing can start the agent from outside, so a script on its computer asks:
+`GET /mail-wait?wait=25` with `X-Mail-Wait-Key`. The request is held until a mail arrives
+(`200`, always the text `new-mail`) or its time is up (`204`). The tool `mail_wait_key` makes
+the key and returns the script (`internal/tools/hook.sh`) and how to set it up. The key opens
+nothing else, and only its hash is kept.
+
+A mail is new until the agent marks it with `mail_seen`. It is announced once, and once more
+if it isn't marked within 10 minutes; there is at most one wake-up in 2 minutes and 60 a day.
 
 ## Quarantine
 A mail is kept, but marked, unless all of this holds: it was sent to `MAILBOX`; the first
