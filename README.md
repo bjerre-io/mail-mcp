@@ -70,6 +70,13 @@ A request expires after 48 hours; 20 can wait at a time, and 50 mails go out in 
 most. A mail is marked as being sent before the relay is called, so it is never sent twice
 by itself. If the relay's answer is lost, the page says so and the owner decides.
 
+### Opening what came attached
+`mail_attachment` opens calendar files (their events as fields), plain text, PDF (its text) and
+pictures up to 5 MB, if the content is what the name or type says; nothing else. It reads the raw
+message, so it works for 90 days. All of it is untrusted content, in a signed mail too. PDFs are
+read by a process of their own (`internal/pdftext`: the same program, without the environment,
+with little memory and 10 seconds).
+
 ### Formatted text
 With `format: markdown` the server makes HTML from the text (`internal/rich`), and the mail has
 both. HTML in the Markdown, pictures from the internet, links whose text names another address
@@ -88,6 +95,12 @@ mail is sent, rejected, replaced or expired; name, type, size and hash stay.
 With `SIGNING_KEY` and `SIGNING_FINGERPRINT` set, every mail is signed (PGP/MIME) after the owner
 clicked Send; the signature covers text, HTML and files. If it can't be signed, for example
 because the key has expired, it isn't sent. No tool reaches the key.
+
+### Encrypted mail
+If that key has a subkey for encryption, mail that comes encrypted to it (PGP/MIME) is decrypted
+when it arrives, and a signature inside is checked like any other. The text is stored decrypted, so
+that it can be read and searched; the raw message stays as it came. `mail_read` says whether a mail
+came encrypted, or that it can't be decrypted. Inline PGP isn't read, and outgoing mail isn't encrypted.
 
 ## Quarantine
 A mail is kept, but marked, unless all of this holds: it was sent to `MAILBOX`; the first

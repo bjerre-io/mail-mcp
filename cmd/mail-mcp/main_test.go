@@ -271,7 +271,7 @@ func TestPublicURL(t *testing.T) {
 
 func TestSendingSettings(t *testing.T) {
 	log := slog.New(slog.DiscardHandler)
-	if out, page, err := sending(nil, nil, log); out != nil || page != nil || err != nil {
+	if out, page, err := sending(nil, nil, nil, log); out != nil || page != nil || err != nil {
 		t.Errorf("on without OUTBOX_URL: %v", err)
 	}
 	all := map[string]string{"OUTBOX_URL": "https://outbox.example.com/", "MAILBOX": "agent@mail.example.com", "SENDER": "agent@example.net",
@@ -279,16 +279,16 @@ func TestSendingSettings(t *testing.T) {
 	for k, v := range all {
 		t.Setenv(k, v)
 	}
-	out, page, err := sending(nil, []string{"owner"}, log)
+	out, page, err := sending(nil, []string{"owner"}, nil, log)
 	if err != nil || page == nil || out.URL != "https://outbox.example.com" || out.Sender != "agent@example.net" {
 		t.Errorf("%+v, %v", out, err)
 	}
-	if _, _, err := sending(nil, nil, log); err == nil {
+	if _, _, err := sending(nil, nil, nil, log); err == nil {
 		t.Error("on without an owner")
 	}
 	for _, k := range []string{"SENDER", "SIMPLELOGIN_API_KEY", "SMTP_ADDR", "SMTP_USERNAME", "SMTP_PASSWORD"} {
 		t.Setenv(k, "")
-		if _, _, err := sending(nil, []string{"owner"}, log); err == nil || !strings.Contains(err.Error(), k) {
+		if _, _, err := sending(nil, []string{"owner"}, nil, log); err == nil || !strings.Contains(err.Error(), k) {
 			t.Errorf("without %s: %v", k, err)
 		}
 		t.Setenv(k, all[k])

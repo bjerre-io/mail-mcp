@@ -33,7 +33,8 @@
 //	SIMPLELOGIN_API_KEY  for the reverse aliases (SIMPLELOGIN_URL: https://app.simplelogin.io)
 //	SMTP_ADDR            mail.smtp2go.com:2525, with STARTTLS
 //	SMTP_USERNAME, SMTP_PASSWORD
-//	SIGNING_KEY          a file with the private PGP key that mail is signed with, armored,
+//	SIGNING_KEY          a file with the mailbox's private PGP key: mail is signed with it,
+//	                     and encrypted mail decrypted if it has a subkey for that. Armored,
 //	                     without a passphrase. Mail goes out unsigned unless set
 //	SIGNING_FINGERPRINT  that key's whole fingerprint
 package main
@@ -57,6 +58,7 @@ import (
 	"github.com/bjerre-io/mail-mcp/internal/ingest"
 	"github.com/bjerre-io/mail-mcp/internal/origin"
 	"github.com/bjerre-io/mail-mcp/internal/outbox"
+	"github.com/bjerre-io/mail-mcp/internal/pdftext"
 	"github.com/bjerre-io/mail-mcp/internal/pgp"
 	"github.com/bjerre-io/mail-mcp/internal/simplelogin"
 	"github.com/bjerre-io/mail-mcp/internal/smtpout"
@@ -89,6 +91,7 @@ func list(s string) []string {
 }
 
 func main() {
+	pdftext.Main() // doesn't return if this process is there to read a PDF
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -112,18 +115,25 @@ func run(ctx context.Context, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	if in.Owner, err = ownerKey(); err != nil {
+	owner, err := ownerKey()
+	if err != nil {
 		return err
 	}
-	if in.Owner != nil {
-		go checkOld(ctx, db, in.Owner, log)
+	own, err := ownKey(log)
+	if err != nil {
+		return err
+	}
+	in.Keys = pgp.Reader{Own: own, Owner: owner}
+	db.Decrypt = func(raw []byte) []byte { return in.Keys.Open(raw, time.Now()).Raw }
+	if owner != nil {
+		go checkOld(ctx, db, &in.Keys, log)
 	}
 	go dropRaw(ctx, db, log)
 
 	mux := http.NewServeMux()
 	mux.Handle("POST /mail-in", in)
 	subjects := list(os.Getenv("ALLOWED_SUBJECTS"))
-	out, page, err := sending(db, subjects, log)
+	out, page, err := sending(db, subjects, own, log)
 	if err != nil {
 		return err
 	}
@@ -198,7 +208,7 @@ func serveAll(ctx context.Context, sites []site, grace time.Duration, log *slog.
 
 // sending returns what the tools need to ask for a mail to be sent, and the page where
 // the owner sends it; both nil when it is off.
-func sending(db *store.Store, owners []string, log *slog.Logger) (*tools.Outbox, http.Handler, error) {
+func sending(db *store.Store, owners []string, signer *pgp.Signer, log *slog.Logger) (*tools.Outbox, http.Handler, error) {
 	public := strings.TrimSuffix(os.Getenv("OUTBOX_URL"), "/")
 	if public == "" {
 		return nil, nil, nil
@@ -223,10 +233,6 @@ func sending(db *store.Store, owners []string, log *slog.Logger) (*tools.Outbox,
 		Username: os.Getenv("SMTP_USERNAME"),
 		Password: os.Getenv("SMTP_PASSWORD"),
 		From:     os.Getenv("MAILBOX"),
-	}
-	signer, err := signingKey(log)
-	if err != nil {
-		return nil, nil, err
 	}
 	signed := ""
 	if signer != nil {
@@ -332,8 +338,8 @@ func ownerKey() (*pgp.Key, error) {
 	return pgp.ReadKey(armored, fingerprint)
 }
 
-// signingKey returns the key that mail is signed with, nil if there is none.
-func signingKey(log *slog.Logger) (*pgp.Signer, error) {
+// ownKey returns the mailbox's own key, which signs and decrypts, nil if there is none.
+func ownKey(log *slog.Logger) (*pgp.Signer, error) {
 	armored, fingerprint, err := keyFile("SIGNING_KEY", "SIGNING_FINGERPRINT")
 	if armored == nil {
 		return nil, err
@@ -359,8 +365,8 @@ func keyFile(name, print string) (armored []byte, fingerprint string, err error)
 }
 
 // checkOld checks the mails that came before there was a key.
-func checkOld(ctx context.Context, db *store.Store, k *pgp.Key, log *slog.Logger) {
-	if n, err := db.CheckSignatures(ctx, k.Check); err != nil && ctx.Err() == nil {
+func checkOld(ctx context.Context, db *store.Store, keys *pgp.Reader, log *slog.Logger) {
+	if n, err := db.CheckSignatures(ctx, func(raw []byte, arrived time.Time) pgp.Result { return keys.Open(raw, arrived).Signature }); err != nil && ctx.Err() == nil {
 		log.Error("checking the signatures of earlier mail", "checked", n, "err", err)
 	} else if n > 0 {
 		log.Info("checked the signatures of earlier mail", "mails", n)

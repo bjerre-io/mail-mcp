@@ -101,6 +101,7 @@ type Full struct {
 	Text                         string // from Offset on
 	Offset, Length               int    // characters
 	Signature                    Signature
+	Encryption                   string // one of package pgp's
 }
 
 // Read returns a mail with at most n characters of its text, from offset on.
@@ -109,11 +110,11 @@ func (s *Store) Read(ctx context.Context, id int64, offset, n int) (*Full, error
 	err := s.read(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `
 			SELECT received_at, sent_at, left(coalesce(alias, ''), $4), left(from_header, $4), left(to_header, $4),
-			       left(cc_header, $4), left(subject, $4), attachments, substr(body, $2 + 1, $3), char_length(body),
+			       left(cc_header, $4), left(subject, $4), attachments, substr(body, $2 + 1, $3), char_length(body), encryption,
 			       `+signatureColumns+`
 			FROM message
 			WHERE `+visible+` AND id = $1`, id, offset, n, headerMax).
-			Scan(&m.ReceivedAt, &m.SentAt, &m.Alias, &m.From, &m.To, &m.Cc, &m.Subject, &m.Attachments, &m.Text, &m.Length,
+			Scan(&m.ReceivedAt, &m.SentAt, &m.Alias, &m.From, &m.To, &m.Cc, &m.Subject, &m.Attachments, &m.Text, &m.Length, &m.Encryption,
 				&m.Signature.Verdict, &m.Signature.SignedAt, &m.Signature.Repeated)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
@@ -148,4 +149,20 @@ func (s *Store) read(ctx context.Context, f func(context.Context, pgx.Tx) error)
 		return ErrTooSlow
 	}
 	return err
+}
+
+// Raw returns a mail as it came but decrypted, nil if that is deleted already, and its signature.
+func (s *Store) Raw(ctx context.Context, id int64) (raw []byte, sig Signature, err error) {
+	err = s.read(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `SELECT raw, `+signatureColumns+` FROM message WHERE `+visible+` AND id = $1`, id).
+			Scan(&raw, &sig.Verdict, &sig.SignedAt, &sig.Repeated)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	})
+	if raw != nil && s.Decrypt != nil {
+		raw = s.Decrypt(raw)
+	}
+	return raw, sig, err
 }

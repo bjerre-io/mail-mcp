@@ -47,7 +47,7 @@ type Saver interface {
 }
 
 type Handler struct {
-	Owner *pgp.Key // whose signature is looked for; nil: none is
+	Keys pgp.Reader // decrypts, and knows whose signature to look for
 
 	key   []byte
 	rules origin.Rules
@@ -127,15 +127,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	m := store.Mail{EnvelopeFrom: env.From, EnvelopeTo: env.To, Raw: raw}
-	if m.Parsed, err = mailmsg.Parse(raw); err != nil {
+	opened := h.Keys.Open(raw, h.now())
+	m.Encryption, m.Signature = opened.Encryption, opened.Signature
+	// Its headers are the mail's own, whatever was encrypted.
+	if m.Parsed, err = mailmsg.Parse(opened.Raw); err != nil {
 		// Kept all the same: refusing it would only make the sender try again.
 		m.Parsed, m.Quarantine = &mailmsg.Message{}, "unreadable headers"
 	} else {
 		m.Quarantine = h.rules.Judge(env.To, m.Parsed.Header)
 		m.Alias = origin.Alias(m.Parsed.Header)
-	}
-	if h.Owner != nil {
-		m.Signature = h.Owner.Check(raw, h.now())
 	}
 
 	// Not the request's own context: once it is this far, a mail is stored even if the
@@ -149,7 +149,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// No addresses and nothing of the content.
-	h.log.Info("mail-in: stored", "id", id, "new", fresh, "bytes", len(raw), "quarantine", m.Quarantine, "signature", m.Signature.Verdict)
+	h.log.Info("mail-in: stored", "id", id, "new", fresh, "bytes", len(raw), "quarantine", m.Quarantine, "signature", m.Signature.Verdict, "encrypted", m.Encryption)
 	answer(w, http.StatusOK, map[string]any{"stored": true, "new": fresh})
 }
 

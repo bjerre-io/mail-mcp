@@ -184,7 +184,7 @@ func TestReading(t *testing.T) {
 	a, failed := s.call("mail_read", map[string]any{"id": three})
 	ours, theirs := split(t, a)
 	want := "Alias: shop@example.net\nFrom: \"Ann - ann at example.org\" <ann_xyz@simplelogin.co>\nTo: shop@example.net\nSubject: Three\n" +
-		"Date: 2026-12-26 21:00 UTC\nAttachment: März 2026.pdf, application/pdf, 5 bytes\n\nSee the invoice"
+		"Date: 2026-12-26 21:00 UTC\nAttachment 1: März 2026.pdf, application/pdf, 5 bytes\n\nSee the invoice"
 	if failed || theirs != want || !strings.HasPrefix(ours, fmt.Sprintf("Mail %d, received ", three)) {
 		t.Errorf("failed %v, %q\n%s\nwant\n%s", failed, ours, theirs, want)
 	}
@@ -345,7 +345,7 @@ func TestTools(t *testing.T) {
 			t.Errorf("%s: marked as reading only: %v", tool.Name, !reads)
 		}
 	}
-	if got := strings.Join(names, ","); got != "mail_list,mail_read,mail_search,mail_seen,mail_wait_key" {
+	if got := strings.Join(names, ","); got != "mail_attachment,mail_list,mail_read,mail_search,mail_seen,mail_wait_key" {
 		t.Errorf("tools: %s", got)
 	}
 }

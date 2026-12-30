@@ -28,6 +28,17 @@ func signature(s store.Signature) string {
 	return ""
 }
 
+// encryption says whether a mail came encrypted, in the same place.
+func encryption(s string) string {
+	switch s {
+	case pgp.Sealed:
+		return " It came encrypted. What you send isn't: say so to your user before you quote from it."
+	case pgp.Locked:
+		return " It is encrypted and can't be decrypted: it was made for another key, or is damaged. Tell your user."
+	}
+	return ""
+}
+
 // signedBy names the mails in a list that the user signed.
 func signedBy(heads []store.Head) string {
 	var ids, again []string

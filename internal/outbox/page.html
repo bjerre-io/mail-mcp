@@ -53,6 +53,7 @@
 <button>Reject</button></form>
 {{end}}
 {{with .Letter}}
+{{if eq .Encryption "yes"}}<p class="warn">The mail it answers came encrypted. This answer goes out unencrypted, with anything it quotes.</p>{{end}}
 <h2>The mail it answers</h2>
 <dl><dt>From</dt><dd>{{line .From}}</dd><dt>Subject</dt><dd>{{line .Subject}}</dd></dl>
 <pre class="old">{{shown .Text}}{{if gt .Length (len (runes .Text))}}

@@ -91,7 +91,12 @@ type part struct {
 	attachments []Attachment
 }
 
-type reader struct{ parts int }
+type reader struct {
+	parts int
+	files int // attachments so far
+	want  int // keep the content of this one; 0: of none
+	found *found
+}
 
 func (r *reader) part(h textproto.MIMEHeader, body []byte, depth int) part {
 	r.parts++
@@ -119,6 +124,9 @@ func (r *reader) part(h textproto.MIMEHeader, body []byte, depth int) part {
 		return part{text: newlines(decodeCharset(params["charset"], data)), plain: true}
 	case ctype == "text/html" && inline:
 		return part{text: htmlText(decodeCharset(params["charset"], data))}
+	}
+	if r.files++; r.files == r.want {
+		r.found = &found{data, params["charset"]}
 	}
 	return part{attachments: []Attachment{{Name: name, Type: Clean(ctype), Size: len(data)}}}
 }
