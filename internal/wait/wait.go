@@ -2,7 +2,7 @@
 // mail, and the request is held until there is some or its time is up.
 //
 //	GET /mail-wait?wait=25   X-Mail-Wait-Key: mw_...
-//	200 new-mail             there is: wake the agent
+//	200 new-mail             there is, or the owner decided on a request: wake the agent
 //	204                      nothing yet: ask again
 //
 // The answer is only yes or no. Whoever writes a mail can't put a word into it, and the
@@ -90,7 +90,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if news {
-			h.log.Info("mail-wait: there is new mail")
+			h.log.Info("mail-wait: there is news")
 			w.Header().Set("Content-Type", "text/plain")
 			io.WriteString(w, "new-mail")
 			return

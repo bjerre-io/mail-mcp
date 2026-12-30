@@ -9,11 +9,13 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"embed"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"html/template"
 	"log/slog"
+	"mime"
 	"net/http"
 	"net/textproto"
 	"slices"
@@ -21,7 +23,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bjerre-io/mail-mcp/internal/files"
 	"github.com/bjerre-io/mail-mcp/internal/mailmsg"
+	"github.com/bjerre-io/mail-mcp/internal/rich"
 	"github.com/bjerre-io/mail-mcp/internal/simplelogin"
 	"github.com/bjerre-io/mail-mcp/internal/smtpout"
 	"github.com/bjerre-io/mail-mcp/internal/store"
@@ -36,6 +40,8 @@ type Store interface {
 	WasSent(ctx context.Context, id int64) error
 	Read(ctx context.Context, id int64, offset, n int) (*store.Full, error)
 	Quarantined(ctx context.Context, n int) ([]store.Held, error)
+	Content(ctx context.Context, request, id int64) (*store.File, []byte, error)
+	DropFiles(ctx context.Context) error
 }
 
 type Contacts interface {
@@ -52,6 +58,7 @@ type Page struct {
 	Relay    Relay
 	Owners   []string // the people let in, by their sub
 	Sender   string   // the alias, to show it
+	Signed   string   // the fingerprint of the key that mail is signed with; "": it isn't
 	Log      *slog.Logger
 
 	secret [32]byte // for the forms' tokens; new at each start
@@ -67,11 +74,18 @@ const (
 )
 
 //go:embed page.html style.css
-var files embed.FS
+var assets embed.FS
 
 var page = template.Must(template.New("page.html").Funcs(template.FuncMap{
 	"shown": mailmsg.Shown,
 	"line":  mailmsg.Line,
+	"image": files.Image,
+	"size": func(n int) string {
+		if n < 1000 {
+			return fmt.Sprintf("%d bytes", n)
+		}
+		return fmt.Sprintf("%.1f MB", max(0.1, float64(n)/1e6))
+	},
 	"runes": func(s string) []rune { return []rune(s) },
 	"time":  func(t time.Time) string { return t.UTC().Format("2 Jan 2006 15:04 UTC") },
 	"state": func(s string) string {
@@ -80,14 +94,16 @@ var page = template.Must(template.New("page.html").Funcs(template.FuncMap{
 			store.Failed: "Not sent", store.Unsure: "May have been sent", store.Rejected: "Rejected", store.Replaced: "Replaced by a newer one",
 		}[s]
 	},
-}).ParseFS(files, "page.html"))
+}).ParseFS(assets, "page.html"))
 
 func (p *Page) Handler() http.Handler {
 	rand.Read(p.secret[:]) // never fails
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", p.list)
 	mux.HandleFunc("GET /{id}", p.show)
-	mux.HandleFunc("GET /style.css", func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, files, "style.css") })
+	mux.HandleFunc("GET /{id}/html", p.html)
+	mux.HandleFunc("GET /{id}/file/{file}", p.file)
+	mux.HandleFunc("GET /style.css", func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, assets, "style.css") })
 	mux.HandleFunc("POST /{id}/send", p.decide(p.send))
 	mux.HandleFunc("POST /{id}/reject", p.decide(func(r *http.Request, id int64) error {
 		note := []rune(strings.TrimSpace(mailmsg.Shown(mailmsg.Clean(r.PostFormValue("note")))))
@@ -98,7 +114,7 @@ func (p *Page) Handler() http.Handler {
 	sameOrigin := http.NewCrossOriginProtection().Handler(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; frame-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "same-origin")
 		// no-transform: Cloudflare would replace every address on the page, also in the
@@ -115,16 +131,17 @@ func (p *Page) Handler() http.Handler {
 }
 
 type view struct {
-	Said, Sender, Token        string
-	Items                      []store.Item
-	Held                       []store.Held
-	Item                       *store.Item
-	Letter                     *store.Full
-	Open, Send, Reject, Settle bool
+	Said, Sender, Signed, Token string
+	Items                       []store.Item
+	Held                        []store.Held
+	Item                        *store.Item
+	Letter                      *store.Full
+	Links                       []rich.Link
+	Open, Send, Reject, Settle  bool
 }
 
 func (p *Page) render(w http.ResponseWriter, code int, v view) {
-	v.Sender = p.Sender
+	v.Sender, v.Signed = p.Sender, p.Signed
 	var b strings.Builder
 	if err := page.Execute(&b, v); err != nil {
 		p.Log.Error("outbox: the page", "err", err)
@@ -186,6 +203,12 @@ func (p *Page) one(w http.ResponseWriter, r *http.Request, code int, id int64, s
 	case store.Unsure:
 		v.Open, v.Send, v.Settle = true, inTime, true
 	}
+	if item.HTML != "" {
+		if v.Links, err = rich.Links(item.HTML); err != nil {
+			p.away(w, r, err)
+			return
+		}
+	}
 	if item.Answers != 0 {
 		v.Letter, err = p.Store.Read(r.Context(), item.Answers, 0, oldShown)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -194,6 +217,68 @@ func (p *Page) one(w http.ResponseWriter, r *http.Request, code int, id int64, s
 		}
 	}
 	p.render(w, code, v)
+}
+
+// html shows the formatted mail for the frame on the page: the stored HTML, with its
+// pictures put in. It runs and loads nothing.
+func (p *Page) html(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	item, err := p.Store.Request(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) || err == nil && item.HTML == "" {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		p.away(w, r, err)
+		return
+	}
+	doc := item.HTML
+	for _, f := range item.Files {
+		cid := "cid:" + rich.ContentID(f.ID, p.Sender)
+		if !f.Kept || !strings.Contains(doc, `"`+cid+`"`) {
+			continue
+		}
+		_, data, err := p.Store.Content(r.Context(), id, f.ID)
+		if err != nil {
+			p.away(w, r, err)
+			return
+		}
+		doc = strings.ReplaceAll(doc, `"`+cid+`"`, `"data:`+f.Type+";base64,"+base64.StdEncoding.EncodeToString(data)+`"`)
+	}
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src data:; sandbox; frame-ancestors 'self'; base-uri 'none'; form-action 'none'")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	fmt.Fprint(w, doc)
+}
+
+// file shows a picture, or lets the owner download another file.
+func (p *Page) file(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	n, err2 := strconv.ParseInt(r.PathValue("file"), 10, 64)
+	if err != nil || err2 != nil {
+		http.NotFound(w, r)
+		return
+	}
+	f, data, err := p.Store.Content(r.Context(), id, n)
+	if errors.Is(err, store.ErrNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		p.away(w, r, err)
+		return
+	}
+	how := "attachment"
+	if files.Image(f.Type) {
+		how = "inline"
+	}
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	w.Header().Set("Content-Type", f.Type)
+	w.Header().Set("Content-Disposition", mime.FormatMediaType(how, map[string]string{"filename": f.Name}))
+	w.Write(data)
 }
 
 // token ties a form to this person and this mail.
@@ -224,6 +309,10 @@ func (p *Page) decide(f func(r *http.Request, id int64) error) http.HandlerFunc 
 		case err != nil:
 			p.away(w, r, err)
 		default:
+			// Every hour it is done anyway.
+			if err := p.Store.DropFiles(context.WithoutCancel(r.Context())); err != nil {
+				p.Log.Error("outbox: files not deleted", "id", id, "err", err)
+			}
 			http.Redirect(w, r, fmt.Sprintf("/%d", id), http.StatusSeeOther)
 		}
 	}
@@ -250,6 +339,20 @@ func (p *Page) send(r *http.Request, id int64) error {
 }
 
 func (p *Page) deliver(ctx context.Context, item *store.Item) (state, problem string) {
+	mail := smtpout.Mail{Subject: item.Subject, Body: item.Body, HTML: item.HTML,
+		MessageID: item.MessageID, InReplyTo: item.InReplyTo, Refs: item.Refs}
+	for _, f := range item.Files {
+		_, data, err := p.Store.Content(ctx, item.ID, f.ID)
+		if err != nil {
+			p.Log.Error("outbox: an attachment", "id", item.ID, "file", f.ID, "err", err)
+			return store.Failed, "The attachments can't be read, so nothing was sent."
+		}
+		file := smtpout.File{Name: f.Name, Type: f.Type, Data: data}
+		if cid := rich.ContentID(f.ID, p.Sender); strings.Contains(item.HTML, `"cid:`+cid+`"`) {
+			file.ID = cid
+		}
+		mail.Files = append(mail.Files, file)
+	}
 	find, cancel := context.WithTimeout(ctx, lookup)
 	defer cancel()
 	to, err := p.Contacts.To(find, item.To)
@@ -257,10 +360,13 @@ func (p *Page) deliver(ctx context.Context, item *store.Item) (state, problem st
 		p.Log.Error("outbox: no reverse alias", "id", item.ID, "err", err)
 		return store.Failed, "SimpleLogin gave no way to this address: " + err.Error()
 	}
-	err = p.Relay.Send(ctx, to, smtpout.Mail{Subject: item.Subject, Body: item.Body,
-		MessageID: item.MessageID, InReplyTo: item.InReplyTo, Refs: item.Refs})
+	err = p.Relay.Send(ctx, to, mail)
 	if err == nil {
 		return store.Sent, ""
+	}
+	if errors.Is(err, smtpout.ErrSigning) {
+		p.Log.Error("outbox: not signed, so not sent", "id", item.ID, "err", err)
+		return store.Failed, "It can't be signed, so nothing was sent. Has the signing key expired?"
 	}
 	// The relay's own words can hold an address: the log gets its code only.
 	why := "no connection, or it broke off"

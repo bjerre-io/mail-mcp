@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bjerre-io/mail-mcp/internal/mailmsg"
+	"github.com/bjerre-io/mail-mcp/internal/pgp"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -74,6 +75,7 @@ type Mail struct {
 	Alias                    string // the address it was written to, if known
 	Parsed                   *mailmsg.Message
 	Raw                      []byte
+	Signature                pgp.Result // empty: not checked
 }
 
 // Save stores the mail and returns its id. fresh is false if it was there already: then
@@ -89,15 +91,17 @@ func (s *Store) Save(ctx context.Context, m Mail) (id int64, fresh bool, err err
 	if err != nil {
 		return 0, false, err
 	}
+	verdict, signedAt, digest := signed(m.Signature)
 	err = s.pool.QueryRow(ctx, `
 		INSERT INTO message (key, quarantine, envelope_from, envelope_to, alias, from_header, to_header,
-			cc_header, subject, sent_at, message_id, in_reply_to, refs, headers, body, attachments, size, raw)
-		VALUES ($1, NULLIF($2, ''), $3, $4, NULLIF($5, ''), $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+			cc_header, subject, sent_at, message_id, in_reply_to, refs, headers, body, attachments, size, raw,
+			signature, signed_at, signed_digest)
+		VALUES ($1, NULLIF($2, ''), $3, $4, NULLIF($5, ''), $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
 		ON CONFLICT (key) DO NOTHING
 		RETURNING id`,
 		key, m.Quarantine, mailmsg.Clean(m.EnvelopeFrom), mailmsg.Clean(m.EnvelopeTo), mailmsg.Clean(m.Alias),
 		p.From, p.To, p.Cc, p.Subject, p.Date, p.MessageID, p.InReplyTo, p.References, p.HeaderText, p.Text,
-		string(att), len(m.Raw), m.Raw).Scan(&id)
+		string(att), len(m.Raw), m.Raw, verdict, signedAt, digest).Scan(&id)
 	if err == nil {
 		if m.Quarantine == "" {
 			s.bell.ring()

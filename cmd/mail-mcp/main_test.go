@@ -82,7 +82,7 @@ func TestInAndOut(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.Handle("POST /mail-in", in)
 	cfg := auth.Config{Issuer: "https://auth.example.com/", Audience: public, Groups: []string{"mail"}, Subjects: []string{"owner"}}
-	if err := addMCP(ctx, mux, db, nil, log, cfg, func(*jwt.Token) (any, error) { return &key.PublicKey, nil }); err != nil {
+	if err := addMCP(ctx, mux, db, nil, nil, log, cfg, func(*jwt.Token) (any, error) { return &key.PublicKey, nil }); err != nil {
 		t.Fatal(err)
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -262,7 +262,7 @@ func send(t *testing.T, c *http.Client, r *http.Request) (int, http.Header, stri
 func TestPublicURL(t *testing.T) {
 	for _, u := range []string{"", "/mcp/mail", "https://api.example.com", "https://api.example.com/", "https://api.example.com/mcp/mail/"} {
 		cfg := auth.Config{Issuer: "https://auth.example.com/", Audience: u, Groups: []string{"mail"}, Subjects: []string{"owner"}}
-		err := addMCP(t.Context(), http.NewServeMux(), nil, nil, slog.New(slog.DiscardHandler), cfg, func(*jwt.Token) (any, error) { return nil, nil })
+		err := addMCP(t.Context(), http.NewServeMux(), nil, nil, nil, slog.New(slog.DiscardHandler), cfg, func(*jwt.Token) (any, error) { return nil, nil })
 		if err == nil {
 			t.Errorf("PUBLIC_URL %q was taken", u)
 		}

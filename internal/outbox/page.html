@@ -18,11 +18,25 @@
 <dt>From</dt><dd>{{$.Sender}}</dd>
 <dt>Subject</dt><dd>{{.Subject}}</dd>
 <dt>Asked</dt><dd>{{time .AskedAt}}</dd>
+{{if and $.Signed $.Open}}<dt>Signature</dt><dd>It will be signed with PGP, key <small>{{$.Signed}}</small></dd>{{end}}
 {{with .Note}}<dt>Your note</dt><dd>{{.}}</dd>{{end}}
 </dl>
 {{if and .FirstTime $.Open}}<p class="warn">First mail to this address.</p>{{end}}
-<h2>Text, {{len (runes .Body)}} characters</h2>
+{{if .HTML}}
+<h2>As it looks</h2>
+<iframe class="mail" sandbox src="/{{.ID}}/html" title="The formatted mail"></iframe>
+{{with $.Links}}<h2>Links</h2>
+<ul>{{range .}}<li>{{.Text}}<br><b>{{.URL}}</b></li>{{end}}</ul>{{end}}
+{{end}}
+<h2>{{if .HTML}}The same as plain text{{else}}Text{{end}}, {{len (runes .Body)}} characters</h2>
 <pre class="mail">{{.Body}}</pre>
+{{if .Files}}
+<h2>Attachments, {{len .Files}}</h2>
+{{$id := .ID}}{{range .Files}}
+<div class="file">{{if not .Kept}}{{.Name}} <small>{{.Type}}, {{size .Size}}; deleted here</small>
+{{else}}<a href="/{{$id}}/file/{{.ID}}">{{.Name}}</a> <small>{{.Type}}, {{size .Size}}</small>
+{{if image .Type}}<img src="/{{$id}}/file/{{.ID}}" alt="{{.Name}}">{{end}}{{end}}</div>
+{{end}}{{end}}
 {{end}}
 {{if .Send}}
 <form method="post" action="/{{.Item.ID}}/send"><input type="hidden" name="token" value="{{.Token}}">

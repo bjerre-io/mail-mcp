@@ -50,7 +50,8 @@ func (b *bell) ring() {
 	}
 }
 
-// Arrived is closed when the next mail is stored that the agent may see.
+// Arrived is closed when the next mail is stored that the agent may see, or the owner decides
+// on a request.
 func (s *Store) Arrived() <-chan struct{} { return s.bell.next() }
 
 // small runs f alone among the short statements of this file, so that together with the
@@ -67,8 +68,8 @@ func (s *Store) small(ctx context.Context, f func(context.Context) error) error 
 	}
 }
 
-// Announce reports whether the agent should be woken for new mail now, and notes that it
-// was. If it is only too early for the next wake-up, again says when to ask next.
+// Announce reports whether the agent should be woken now, for new mail or because the owner
+// decided on a request, and notes that it was. If it is only too early for the next wake-up, again says when to ask next.
 func (s *Store) Announce(ctx context.Context) (news bool, again time.Duration, err error) {
 	err = s.small(ctx, func(ctx context.Context) error {
 		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
@@ -78,19 +79,24 @@ func (s *Store) Announce(ctx context.Context) (news bool, again time.Duration, e
 				FROM wake WHERE at > now() - interval '1 day'`).Scan(&wakes, &ago); err != nil {
 				return err
 			}
-			if wakes >= wakesPerDay {
-				return nil
-			}
 			if ago != nil {
 				if left := wakeGap - time.Duration(*ago*float64(time.Second)); left > 0 {
 					again = left
 					return nil
 				}
 			}
-			t, err := tx.Exec(ctx, `UPDATE message SET announced = announced + 1, announced_at = now()
-				WHERE `+visible+` AND seen_at IS NULL AND announced < $1
+			// The day's limit is for mail, which anybody can send. Only the owner decides.
+			t, err := tx.Exec(ctx, `UPDATE outbox SET announced = announced + 1, announced_at = now()
+				WHERE state IN ('sent', 'rejected') AND reported_at IS NULL AND announced < $1
 				  AND (announced = 0 OR announced_at < now() - $2::interval)`, announceMax, announceAgain)
-			if err != nil || t.RowsAffected() == 0 {
+			if err != nil {
+				return err
+			}
+			changed := t.RowsAffected()
+			t, err = tx.Exec(ctx, `UPDATE message SET announced = announced + 1, announced_at = now()
+				WHERE `+visible+` AND seen_at IS NULL AND announced < $1
+				  AND (announced = 0 OR announced_at < now() - $2::interval) AND $3`, announceMax, announceAgain, wakes < wakesPerDay)
+			if err != nil || changed+t.RowsAffected() == 0 {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO wake DEFAULT VALUES`); err != nil {

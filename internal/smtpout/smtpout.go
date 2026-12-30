@@ -1,4 +1,4 @@
-// Package smtpout hands one plain-text mail to the relay (SMTP2GO). It takes only a
+// Package smtpout hands one mail to the relay (SMTP2GO). It takes only a
 // recipient that SimpleLogin gave, and the envelope sender and From are always the
 // mailbox's address: SimpleLogin knows the mailbox by it.
 package smtpout
@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"mime"
-	"mime/quotedprintable"
 	"net"
 	"net/smtp"
 	"net/textproto"
@@ -26,15 +25,26 @@ type Relay struct {
 	Username, Password string
 	From               string      // the mailbox's address
 	TLS                *tls.Config // for tests; nil: the system's authorities
+	Signer             Signer      // nil: mail goes out unsigned
 }
+
+// Signer makes a PGP signature (package pgp).
+type Signer interface {
+	Sign(part []byte, now time.Time) ([]byte, error)
+}
+
+// ErrSigning: the mail couldn't be signed, so nothing was sent.
+var ErrSigning = errors.New("the mail can't be signed")
 
 type Mail struct {
 	Subject, Body              string
+	HTML                       string // the same as Body, formatted; "": plain text only
+	Files                      []File
 	MessageID, InReplyTo, Refs string
 }
 
 // Timeout is for the whole conversation.
-const Timeout = 20 * time.Second
+const Timeout = 40 * time.Second // up to 14 MB
 
 // Unsure means that the relay got the whole mail, but its answer didn't arrive: it may
 // have been sent. After any other error it was not.
@@ -130,8 +140,6 @@ func (r *Relay) message(to string, m Mail, now time.Time) ([]byte, error) {
 		{"In-Reply-To", m.InReplyTo},
 		{"References", strings.ReplaceAll(m.Refs, " ", "\r\n ")},
 		{"MIME-Version", "1.0"},
-		{"Content-Type", "text/plain; charset=utf-8"},
-		{"Content-Transfer-Encoding", "quoted-printable"},
 	} {
 		// Encoding has taken care of the subject; ids were checked. This is the last net.
 		if strings.ContainsAny(strings.ReplaceAll(h.value, "\r\n ", ""), "\r\n\x00") {
@@ -141,14 +149,15 @@ func (r *Relay) message(to string, m Mail, now time.Time) ([]byte, error) {
 			b.WriteString(h.name + ": " + h.value + "\r\n")
 		}
 	}
-	b.WriteString("\r\n")
-	q := quotedprintable.NewWriter(&b)
-	if _, err := q.Write([]byte(m.Body)); err != nil {
+	content, err := m.entity()
+	if err != nil {
 		return nil, err
 	}
-	if err := q.Close(); err != nil {
-		return nil, err
+	if r.Signer != nil {
+		if content, err = signed(r.Signer, content, now); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrSigning, err)
+		}
 	}
-	b.WriteString("\r\n")
+	b.Write(content)
 	return b.Bytes(), nil
 }

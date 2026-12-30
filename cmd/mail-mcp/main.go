@@ -9,6 +9,9 @@
 //	MAIL_IN_KEY        the key shared with the Worker, at least 32 characters
 //	MAILBOX            the agent's address, the only one mail is expected for
 //	FORWARDER_DOMAINS  simplelogin.co (comma-separated: where SimpleLogin forwards from)
+//	OWNER_PGP_KEY      a file with the owner's public PGP key, armored: their signed mail is
+//	                   marked as theirs. Off unless set
+//	OWNER_PGP_FINGERPRINT  that key's whole fingerprint
 //
 // Reading and /mail-wait, off unless PUBLIC_URL is set; then ISSUER, ALLOWED_GROUPS and ALLOWED_SUBJECTS
 // have to be there too:
@@ -30,6 +33,9 @@
 //	SIMPLELOGIN_API_KEY  for the reverse aliases (SIMPLELOGIN_URL: https://app.simplelogin.io)
 //	SMTP_ADDR            mail.smtp2go.com:2525, with STARTTLS
 //	SMTP_USERNAME, SMTP_PASSWORD
+//	SIGNING_KEY          a file with the private PGP key that mail is signed with, armored,
+//	                     without a passphrase. Mail goes out unsigned unless set
+//	SIGNING_FINGERPRINT  that key's whole fingerprint
 package main
 
 import (
@@ -46,10 +52,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bjerre-io/mail-mcp/internal/attach"
 	"github.com/bjerre-io/mail-mcp/internal/auth"
 	"github.com/bjerre-io/mail-mcp/internal/ingest"
 	"github.com/bjerre-io/mail-mcp/internal/origin"
 	"github.com/bjerre-io/mail-mcp/internal/outbox"
+	"github.com/bjerre-io/mail-mcp/internal/pgp"
 	"github.com/bjerre-io/mail-mcp/internal/simplelogin"
 	"github.com/bjerre-io/mail-mcp/internal/smtpout"
 	"github.com/bjerre-io/mail-mcp/internal/store"
@@ -104,6 +112,12 @@ func run(ctx context.Context, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	if in.Owner, err = ownerKey(); err != nil {
+		return err
+	}
+	if in.Owner != nil {
+		go checkOld(ctx, db, in.Owner, log)
+	}
 	go dropRaw(ctx, db, log)
 
 	mux := http.NewServeMux()
@@ -119,7 +133,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 	}
 	if public != "" {
 		issuer := os.Getenv("ISSUER")
-		if err := addMCP(ctx, mux, db, out, log, auth.Config{
+		if err := addMCP(ctx, mux, db, out, db, log, auth.Config{
 			Issuer:   issuer,
 			JWKSURL:  env("JWKS_URL", strings.TrimSuffix(issuer, "/")+"/oidc/certs"),
 			Audience: public,
@@ -132,7 +146,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 		log.Warn("PUBLIC_URL is not set: the agent can't read")
 	}
 	// Longer than sending a mail takes.
-	const grace = time.Minute
+	const grace = 85 * time.Second
 	sites := []site{{env("LISTEN", "127.0.0.1:8111"), mux}}
 	if page != nil {
 		sites = append(sites, site{env("OUTBOX_LISTEN", "127.0.0.1:8112"), page})
@@ -210,7 +224,15 @@ func sending(db *store.Store, owners []string, log *slog.Logger) (*tools.Outbox,
 		Password: os.Getenv("SMTP_PASSWORD"),
 		From:     os.Getenv("MAILBOX"),
 	}
-	page := &outbox.Page{Store: db, Contacts: contacts, Relay: relay, Owners: owners, Sender: contacts.Sender, Log: log}
+	signer, err := signingKey(log)
+	if err != nil {
+		return nil, nil, err
+	}
+	signed := ""
+	if signer != nil {
+		relay.Signer, signed = signer, signer.Fingerprint
+	}
+	page := &outbox.Page{Signed: signed, Store: db, Contacts: contacts, Relay: relay, Owners: owners, Sender: contacts.Sender, Log: log}
 	return &tools.Outbox{Store: db, Contacts: contacts, URL: public, Sender: contacts.Sender}, page.Handler(), nil
 }
 
@@ -222,7 +244,7 @@ type mailbox interface {
 // addMCP adds the MCP endpoint at PUBLIC_URL's path, behind the token check, /mail-wait
 // on the same host, and the
 // public metadata that tells a client where to sign in. keys is for tests (nil: JWKSURL).
-func addMCP(ctx context.Context, mux *http.ServeMux, box mailbox, out *tools.Outbox, log *slog.Logger, cfg auth.Config, keys jwt.Keyfunc) error {
+func addMCP(ctx context.Context, mux *http.ServeMux, box mailbox, out *tools.Outbox, files attach.Store, log *slog.Logger, cfg auth.Config, keys jwt.Keyfunc) error {
 	u, err := url.Parse(cfg.Audience)
 	if err != nil || u.Host == "" || len(u.Path) < 2 || strings.HasSuffix(u.Path, "/") {
 		return fmt.Errorf("PUBLIC_URL %q: need a URL with a path, without a / at the end", cfg.Audience)
@@ -249,6 +271,10 @@ func addMCP(ctx context.Context, mux *http.ServeMux, box mailbox, out *tools.Out
 	waiting := wait.New(ctx, box, log)
 	go waiting.Watch(time.Minute)
 	mux.Handle("GET "+wait.Path, waiting)
+	if out != nil {
+		out.Upload = u.Scheme + "://" + u.Host + attach.Path
+		mux.Handle("PUT "+attach.Path, attach.Handler(files, log))
+	}
 	return nil
 }
 
@@ -297,13 +323,60 @@ func serve(ctx context.Context, srv *http.Server, ln net.Listener, grace time.Du
 	return nil
 }
 
-// dropRaw deletes raw messages past their time, now and every hour.
+// ownerKey returns the key whose signatures count, nil if there is none.
+func ownerKey() (*pgp.Key, error) {
+	armored, fingerprint, err := keyFile("OWNER_PGP_KEY", "OWNER_PGP_FINGERPRINT")
+	if armored == nil {
+		return nil, err
+	}
+	return pgp.ReadKey(armored, fingerprint)
+}
+
+// signingKey returns the key that mail is signed with, nil if there is none.
+func signingKey(log *slog.Logger) (*pgp.Signer, error) {
+	armored, fingerprint, err := keyFile("SIGNING_KEY", "SIGNING_FINGERPRINT")
+	if armored == nil {
+		return nil, err
+	}
+	s, err := pgp.ReadSigner(armored, fingerprint)
+	if err == nil && !s.Until.IsZero() && time.Until(s.Until) < 60*24*time.Hour {
+		log.Warn("the signing key expires soon; after that no mail is sent", "on", s.Until.Format(time.DateOnly))
+	}
+	return s, err
+}
+
+// keyFile reads the key in the file that one variable names; the other has its fingerprint.
+func keyFile(name, print string) (armored []byte, fingerprint string, err error) {
+	file, fingerprint := os.Getenv(name), os.Getenv(print)
+	if file == "" && fingerprint == "" {
+		return nil, "", nil
+	}
+	if file == "" || fingerprint == "" {
+		return nil, "", fmt.Errorf("%s and %s go together: one of them is not set", name, print)
+	}
+	armored, err = os.ReadFile(file)
+	return armored, fingerprint, err
+}
+
+// checkOld checks the mails that came before there was a key.
+func checkOld(ctx context.Context, db *store.Store, k *pgp.Key, log *slog.Logger) {
+	if n, err := db.CheckSignatures(ctx, k.Check); err != nil && ctx.Err() == nil {
+		log.Error("checking the signatures of earlier mail", "checked", n, "err", err)
+	} else if n > 0 {
+		log.Info("checked the signatures of earlier mail", "mails", n)
+	}
+}
+
+// dropRaw deletes raw messages past their time and files no longer needed, now and every hour.
 func dropRaw(ctx context.Context, db *store.Store, log *slog.Logger) {
 	for {
 		if n, err := db.DropRaw(ctx); err != nil && ctx.Err() == nil {
 			log.Error("deleting old raw messages", "err", err)
 		} else if n > 0 {
 			log.Info("deleted old raw messages", "count", n)
+		}
+		if err := db.DropFiles(ctx); err != nil && ctx.Err() == nil {
+			log.Error("deleting files that are no longer needed", "err", err)
 		}
 		select {
 		case <-time.After(time.Hour):

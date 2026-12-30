@@ -30,6 +30,7 @@ import (
 
 	"github.com/bjerre-io/mail-mcp/internal/mailmsg"
 	"github.com/bjerre-io/mail-mcp/internal/origin"
+	"github.com/bjerre-io/mail-mcp/internal/pgp"
 	"github.com/bjerre-io/mail-mcp/internal/store"
 )
 
@@ -46,6 +47,8 @@ type Saver interface {
 }
 
 type Handler struct {
+	Owner *pgp.Key // whose signature is looked for; nil: none is
+
 	key   []byte
 	rules origin.Rules
 	store Saver
@@ -131,6 +134,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		m.Quarantine = h.rules.Judge(env.To, m.Parsed.Header)
 		m.Alias = origin.Alias(m.Parsed.Header)
 	}
+	if h.Owner != nil {
+		m.Signature = h.Owner.Check(raw, h.now())
+	}
 
 	// Not the request's own context: once it is this far, a mail is stored even if the
 	// Worker has stopped waiting; its retry then finds it.
@@ -143,7 +149,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// No addresses and nothing of the content.
-	h.log.Info("mail-in: stored", "id", id, "new", fresh, "bytes", len(raw), "quarantine", m.Quarantine)
+	h.log.Info("mail-in: stored", "id", id, "new", fresh, "bytes", len(raw), "quarantine", m.Quarantine, "signature", m.Signature.Verdict)
 	answer(w, http.StatusOK, map[string]any{"stored": true, "new": fresh})
 }
 

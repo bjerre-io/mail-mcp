@@ -34,6 +34,13 @@ What a sender wrote stands between `<untrusted-content>` markers with a number t
 in each answer, without characters a person wouldn't see. That is a hint to the agent, not
 a guard. Quarantined mail isn't shown, not even that it exists.
 
+With `OWNER_PGP_KEY` and `OWNER_PGP_FINGERPRINT` set, each mail is checked for the owner's PGP
+signature (PGP/MIME around the whole mail). `mail_list` and `mail_read` say the result before the
+markers, where no sender can write. Only the configured key counts, never one that came with a mail.
+A signature covers the text and attachments, not From, To, Subject or Date; a mail whose signed
+content came before is marked as a repeat. The result is kept with the mail, so changing the key
+changes nothing for mail that was checked already.
+
 ## New mail
 Nothing can start the agent from outside, so a script on its computer asks:
 `GET /mail-wait?wait=25` with `X-Mail-Wait-Key`. The request is held until a mail arrives
@@ -44,14 +51,17 @@ nothing else, and only its hash is kept.
 A mail is new until the agent marks it with `mail_seen`. It is announced once, and once more
 if it isn't marked within 10 minutes; there is at most one wake-up in 2 minutes and 60 a day.
 
+The owner's decision on a request, sent or rejected, is announced in the same way and with the same
+word, until `outbox_status` has shown it. The day's limit doesn't hold it back.
+
 ## Sending
 On when `OUTBOX_URL` is set. No tool sends:
 
-1. `mail_request_send` stores a finished plain-text mail to one address, or an answer to a
-   mail, and returns a link. The text never changes after that; a change is a new request.
+1. `mail_request_send` stores a finished mail to one address, or an answer to a mail, and
+   returns a link. It never changes after that; a change is a new request.
 2. The owner opens the link: a second listener (`OUTBOX_LISTEN`), which only an oauth2-proxy
    may reach. It lets in who is in `ALLOWED_SUBJECTS`, by the proxy's `X-Forwarded-User`.
-   They see the real recipient and the whole text, and send or reject it.
+   They see the real recipient, the whole text and the files, and send or reject it.
 3. mail-mcp asks SimpleLogin for the recipient's reverse alias under `SENDER` and hands the
    mail to the relay, from `MAILBOX`. The sending code takes no other kind of recipient.
 4. `outbox_status` tells the agent what became of it, with the owner's note.
@@ -59,6 +69,25 @@ On when `OUTBOX_URL` is set. No tool sends:
 A request expires after 48 hours; 20 can wait at a time, and 50 mails go out in a day at
 most. A mail is marked as being sent before the relay is called, so it is never sent twice
 by itself. If the relay's answer is lost, the page says so and the owner decides.
+
+### Formatted text
+With `format: markdown` the server makes HTML from the text (`internal/rich`), and the mail has
+both. HTML in the Markdown, pictures from the internet, links whose text names another address
+and characters nobody would see are refused. The page shows the stored HTML in a frame that runs
+and loads nothing, with the links listed.
+
+### Files
+`mail_attach` announces a file and returns a key and a command for `PUT /mail-attach`
+(`X-Mail-Attach-Key`), since an agent can't write out a picture in a tool's arguments. A key works
+once, for one file, for 10 minutes. The agent then gives the file's id to `mail_request_send`; small
+text files can go in the call itself. At most 5 files and 10 MB a mail; pictures, PDF, plain text,
+CSV, calendar and JSON, and only if the content is of that type. The content is deleted when the
+mail is sent, rejected, replaced or expired; name, type, size and hash stay.
+
+### Signing
+With `SIGNING_KEY` and `SIGNING_FINGERPRINT` set, every mail is signed (PGP/MIME) after the owner
+clicked Send; the signature covers text, HTML and files. If it can't be signed, for example
+because the key has expired, it isn't sent. No tool reaches the key.
 
 ## Quarantine
 A mail is kept, but marked, unless all of this holds: it was sent to `MAILBOX`; the first

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/textproto"
 	"net/url"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -140,7 +141,7 @@ func TestSend(t *testing.T) {
 		wg.Go(func() { s.do("POST", one+"/send", form) })
 	}
 	wg.Wait()
-	if len(s.w.sent) != 1 || s.w.asked[0] != "ann@example.org" || s.w.sent[0] != (smtpout.Mail{Subject: "Lunch <b>",
+	if len(s.w.sent) != 1 || s.w.asked[0] != "ann@example.org" || !reflect.DeepEqual(s.w.sent[0], smtpout.Mail{Subject: "Lunch <b>",
 		Body: "Friday?\n<script>alert(1)</script>", MessageID: "<1@example.net>"}) {
 		t.Fatalf("sent %v to %v", s.w.sent, s.w.asked)
 	}

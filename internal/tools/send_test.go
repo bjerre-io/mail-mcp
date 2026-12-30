@@ -33,7 +33,7 @@ func TestSendingTools(t *testing.T) {
 	for _, x := range tools.Tools {
 		names = append(names, x.Name)
 	}
-	if got := strings.Join(names, ","); got != "mail_list,mail_read,mail_request_send,mail_search,mail_seen,mail_wait_key,outbox_status" {
+	if got := strings.Join(names, ","); got != "mail_attach,mail_list,mail_read,mail_request_send,mail_search,mail_seen,mail_wait_key,outbox_status" {
 		t.Error(got)
 	}
 	if a, _ := s.call("outbox_status", nil); a != "The outbox is empty." {

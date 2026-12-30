@@ -49,7 +49,10 @@ type Request struct {
 	To, Subject, Body          string
 	Answers                    int64 // the mail it answers; 0: none
 	MessageID, InReplyTo, Refs string
-	Replaces                   int64 // an earlier request that this one takes the place of; 0: none
+	Replaces                   int64     // an earlier request that this one takes the place of; 0: none
+	HTML                       string    // Body, formatted; "": plain text only
+	Attach                     []int64   // uploaded files
+	Files                      []NewFile // others
 }
 
 // Ask puts a request in the outbox and returns its id. Nothing is sent.
@@ -73,9 +76,15 @@ func (s *Store) Ask(ctx context.Context, r Request) (id int64, err error) {
 			if waiting >= waitingMax {
 				return ErrFull
 			}
-			return tx.QueryRow(ctx, `INSERT INTO outbox (recipient, subject, body, answers, message_id, in_reply_to, refs)
-				VALUES ($1, $2, $3, NULLIF($4::bigint, 0), $5, $6, $7) RETURNING id`,
-				r.To, r.Subject, r.Body, r.Answers, r.MessageID, r.InReplyTo, r.Refs).Scan(&id)
+			if err := tx.QueryRow(ctx, `INSERT INTO outbox (recipient, subject, body, answers, message_id, in_reply_to, refs, html)
+				VALUES ($1, $2, $3, NULLIF($4::bigint, 0), $5, $6, $7, $8) RETURNING id`,
+				r.To, r.Subject, r.Body, r.Answers, r.MessageID, r.InReplyTo, r.Refs, r.HTML).Scan(&id); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, dropEnded); err != nil { // those of the replaced one
+				return err
+			}
+			return attach(ctx, tx, id, r.Attach, r.Files)
 		})
 	})
 	return id, err
@@ -91,11 +100,14 @@ type Item struct {
 	State, Note, Problem       string
 	DecidedAt                  *time.Time
 	FirstTime                  bool // nothing was sent to this address before
+	HTML                       string
+	Files                      []File
 }
 
 const itemColumns = `id, asked_at, recipient, subject, body, coalesce(answers, 0), message_id, in_reply_to, refs,
 	` + stateNow + `, note, problem, decided_at,
-	NOT EXISTS (SELECT 1 FROM outbox AS o WHERE o.recipient = outbox.recipient AND o.state = 'sent' AND o.id <> outbox.id)`
+	NOT EXISTS (SELECT 1 FROM outbox AS o WHERE o.recipient = outbox.recipient AND o.state = 'sent' AND o.id <> outbox.id),
+	html, coalesce((SELECT jsonb_agg(` + fileJSON + ` ORDER BY a.id) FROM attachment AS a WHERE a.request = outbox.id), '[]')`
 
 // Outbox returns the newest n requests, those that somebody has to look at first.
 func (s *Store) Outbox(ctx context.Context, n int) (items []Item, err error) {
@@ -150,18 +162,36 @@ func (s *Store) StartSending(ctx context.Context, id int64) (*Item, error) {
 
 // Sending has ended: state is Sent, Failed or Unsure.
 func (s *Store) EndSending(ctx context.Context, id int64, state, problem string) error {
-	return s.change(ctx, `UPDATE outbox SET state = $2, problem = $3 WHERE id = $1 AND state = 'sending'`, id, state, problem)
+	return s.decided(s.change(ctx, `UPDATE outbox SET state = $2, problem = $3 WHERE id = $1 AND state = 'sending'`, id, state, problem))
 }
 
 // Reject keeps the request from being sent; the agent can read the note.
 func (s *Store) Reject(ctx context.Context, id int64, note string) error {
-	return s.change(ctx, `UPDATE outbox SET state = 'rejected', note = $2, decided_at = now()
-		WHERE id = $1 AND `+stateNow+` IN ('waiting', 'failed')`, id, note)
+	return s.decided(s.change(ctx, `UPDATE outbox SET state = 'rejected', note = $2, decided_at = now()
+		WHERE id = $1 AND `+stateNow+` IN ('waiting', 'failed')`, id, note))
 }
 
 // WasSent settles a request of which nobody knew whether it was sent.
 func (s *Store) WasSent(ctx context.Context, id int64) error {
-	return s.change(ctx, `UPDATE outbox SET state = 'sent' WHERE id = $1 AND `+stateNow+` = 'unsure'`, id)
+	return s.decided(s.change(ctx, `UPDATE outbox SET state = 'sent' WHERE id = $1 AND `+stateNow+` = 'unsure'`, id))
+}
+
+// decided wakes who waits for news, if the change was made. Announce finds out whether
+// there is anything to tell.
+func (s *Store) decided(err error) error {
+	if err == nil {
+		s.bell.ring()
+	}
+	return err
+}
+
+// Reported notes that the agent has been shown how these requests ended.
+func (s *Store) Reported(ctx context.Context, ids []int64) error {
+	return s.small(ctx, func(ctx context.Context) error {
+		_, err := s.pool.Exec(ctx, `UPDATE outbox SET reported_at = now()
+			WHERE id = ANY($1::bigint[]) AND state IN ('sent', 'rejected') AND reported_at IS NULL`, ids)
+		return err
+	})
 }
 
 func (s *Store) change(ctx context.Context, sql string, args ...any) error {

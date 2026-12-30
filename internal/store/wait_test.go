@@ -47,6 +47,7 @@ func (s *Store) do(t *testing.T, sql string) {
 func (s *Store) later(t *testing.T, d string) {
 	s.do(t, "UPDATE wake SET at = at - interval '"+d+"'")
 	s.do(t, "UPDATE message SET announced_at = announced_at - interval '"+d+"'")
+	s.do(t, "UPDATE outbox SET announced_at = announced_at - interval '"+d+"'")
 }
 
 func (s *Store) want(t *testing.T, what string, want bool) (again time.Duration) {
@@ -189,4 +190,56 @@ func TestUpgrade(t *testing.T) {
 	s.want(t, "mail from before", false)
 	s.do(t, "UPDATE message SET quarantine = NULL")
 	s.want(t, "released", true)
+}
+
+func TestAnnounceDecisions(t *testing.T) {
+	s, ctx := open(t), t.Context()
+	sent := s.ask(t, "ann@example.org", 0)
+	s.want(t, "a request waits", false)
+	if _, err := s.StartSending(ctx, sent); err != nil {
+		t.Fatal(err)
+	}
+	s.want(t, "being sent", false)
+	bell := s.Arrived()
+	if err := s.EndSending(ctx, sent, Sent, ""); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-bell:
+	default:
+		t.Error("who waits isn't told of a decision")
+	}
+	s.want(t, "sent", true)
+	s.later(t, "11 minutes")
+	s.want(t, "nobody looked", true)
+	s.later(t, "1 hour")
+	s.want(t, "announced twice", false)
+
+	no := s.ask(t, "bob@example.org", 0)
+	if err := s.Reject(ctx, no, "Shorter"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Reported(ctx, []int64{no}); err != nil {
+		t.Fatal(err)
+	}
+	s.want(t, "the agent has seen it", false)
+
+	// A request that failed is still the owner's to decide on.
+	broken := s.ask(t, "cy@example.org", 0)
+	if _, err := s.StartSending(ctx, broken); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EndSending(ctx, broken, Failed, "refused"); err != nil {
+		t.Fatal(err)
+	}
+	s.want(t, "failed", false)
+
+	// A flood of mail uses up the day; a decision still gets through.
+	s.do(t, "INSERT INTO wake SELECT now() - interval '1 hour' FROM generate_series(1, 60)")
+	s.put(t, "")
+	s.want(t, "too many wake-ups for mail", false)
+	if err := s.Reject(ctx, broken, ""); err != nil {
+		t.Fatal(err)
+	}
+	s.want(t, "a decision after a flood", true)
 }
