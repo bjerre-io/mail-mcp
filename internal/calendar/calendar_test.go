@@ -16,6 +16,8 @@ END:STANDARD
 END:VTIMEZONE
 BEGIN:VEVENT
 UID:1
+SEQUENCE:2
+ATTENDEE;PARTSTAT=NEEDS-ACTION;ROLE=REQ-PARTICIPANT;RSVP=TRUE:mailto:bob@example.org
 DTSTART;TZID="America/New_York":20261231T200000
 DTEND:20270101T040000Z
 RRULE:FREQ=YEARLY
@@ -38,15 +40,18 @@ SUMMARY:x
 END:VTODO
 END:VCALENDAR
 `, "\n", "\r\n"))
-	want := `An invitation, or a change to one.
+	want := `Method: REQUEST, an invitation or a change to one
 
 Event 1 of 2
+UID: 1
+Sequence: 2
 Title: Drinks, with the guys
 Start: Thu 2026-12-31 20:00, time zone America/New_York
 End: Fri 2027-01-01 04:00 UTC
 Repeats: FREQ=YEARLY
 Place: The Bar; upstairs
 Organizer: Ann: the boss <ann@example.org>
+Guest: <bob@example.org>, needs-action, req-participant, an answer is wanted
 Description: Line one
   Title: not a title
 

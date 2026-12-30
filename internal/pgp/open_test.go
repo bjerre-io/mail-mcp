@@ -167,3 +167,36 @@ func TestOpenGnuPG(t *testing.T) {
 		t.Error("an expired key doesn't decrypt")
 	}
 }
+
+func TestSeal(t *testing.T) {
+	made := at(now.Add(-time.Hour))
+	owner, me := entity(t, made), entity(t, made)
+	box := &Reader{Own: own(t, me), Owner: key(t, owner)}
+	for address, want := range map[string]bool{"owner@example.org": true, " Owner@Example.org": true, "owner@example.org.evil.example": false,
+		"ann@example.org": false, "Owner": false, "": false} {
+		if box.Seals(address) != want {
+			t.Errorf("%q: %v", address, !want)
+		}
+	}
+	if (*Reader)(nil).Seals("owner@example.org") || (&Reader{Own: box.Own}).Seals("owner@example.org") {
+		t.Error("it would encrypt without a key")
+	}
+	message, err := box.Seal([]byte(inner), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The owner opens it, and sees whose signature it has.
+	theirs := &Reader{Own: own(t, owner), Owner: key(t, me)}
+	if o := theirs.Open([]byte(sealed(string(message))), now); o.Encryption != Sealed || o.Signature.Verdict != Owner {
+		t.Errorf("%s, %s", o.Encryption, o.Signature.Verdict)
+	}
+	if o := box.Open([]byte(sealed(string(message))), now); o.Encryption != Locked {
+		t.Error("somebody else can read it")
+	}
+	conf := at(now.Add(-48 * time.Hour))
+	conf.KeyLifetimeSecs = 24 * 3600
+	old := &Reader{Own: box.Own, Owner: key(t, entity(t, conf))}
+	if _, err := old.Seal([]byte(inner), now); err == nil {
+		t.Error("it encrypts to an expired key")
+	}
+}

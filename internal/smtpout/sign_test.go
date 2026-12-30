@@ -65,6 +65,24 @@ func TestSigned(t *testing.T) {
 			}
 		}
 	}
+	// Encrypted: nothing of the content can be read on the way.
+	m := Mail{Subject: "S", Body: "a secret", HTML: "<p>a secret</p>", Files: []File{png}, Seal: (&pgp.Reader{Own: signer, Owner: check}).Seal}
+	raw, err := r.message("ann_1@simplelogin.co", m, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []string{"secret", "Otter", "image/png", "pgp-signature"} {
+		if strings.Contains(string(raw), w) {
+			t.Errorf("%q can be read", w)
+		}
+	}
+	if o := (&pgp.Reader{Own: signer, Owner: check}).Open(raw, time.Now()); o.Encryption != pgp.Sealed || o.Signature.Verdict != pgp.Owner || !strings.Contains(string(o.Raw), "image/png") {
+		t.Errorf("%s, %s", o.Encryption, o.Signature.Verdict)
+	}
+	err = (&Relay{Addr: "127.0.0.1:1", From: "agent@mail.example.com"}).Send(t.Context(), recipient(t), Mail{Seal: broken{}.Sign})
+	if !errors.Is(err, ErrSigning) {
+		t.Errorf("a mail that can't be encrypted: %v", err)
+	}
 	// Not signed: not sent. Nothing listens at that address, and it isn't even tried.
 	err = (&Relay{Addr: "127.0.0.1:1", From: "agent@mail.example.com", Signer: broken{}}).Send(t.Context(), recipient(t), letter)
 	if !errors.Is(err, ErrSigning) {

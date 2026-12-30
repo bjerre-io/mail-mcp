@@ -133,7 +133,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 	mux := http.NewServeMux()
 	mux.Handle("POST /mail-in", in)
 	subjects := list(os.Getenv("ALLOWED_SUBJECTS"))
-	out, page, err := sending(db, subjects, own, log)
+	out, page, err := sending(db, subjects, &in.Keys, log)
 	if err != nil {
 		return err
 	}
@@ -208,7 +208,7 @@ func serveAll(ctx context.Context, sites []site, grace time.Duration, log *slog.
 
 // sending returns what the tools need to ask for a mail to be sent, and the page where
 // the owner sends it; both nil when it is off.
-func sending(db *store.Store, owners []string, signer *pgp.Signer, log *slog.Logger) (*tools.Outbox, http.Handler, error) {
+func sending(db *store.Store, owners []string, keys *pgp.Reader, log *slog.Logger) (*tools.Outbox, http.Handler, error) {
 	public := strings.TrimSuffix(os.Getenv("OUTBOX_URL"), "/")
 	if public == "" {
 		return nil, nil, nil
@@ -235,10 +235,10 @@ func sending(db *store.Store, owners []string, signer *pgp.Signer, log *slog.Log
 		From:     os.Getenv("MAILBOX"),
 	}
 	signed := ""
-	if signer != nil {
-		relay.Signer, signed = signer, signer.Fingerprint
+	if keys != nil && keys.Own != nil {
+		relay.Signer, signed = keys.Own, keys.Own.Fingerprint
 	}
-	page := &outbox.Page{Signed: signed, Store: db, Contacts: contacts, Relay: relay, Owners: owners, Sender: contacts.Sender, Log: log}
+	page := &outbox.Page{Signed: signed, Keys: keys, Store: db, Contacts: contacts, Relay: relay, Owners: owners, Sender: contacts.Sender, Log: log}
 	return &tools.Outbox{Store: db, Contacts: contacts, URL: public, Sender: contacts.Sender}, page.Handler(), nil
 }
 

@@ -71,8 +71,15 @@ func TestOpeningAttachments(t *testing.T) {
 			t.Errorf("%s: %s", p.name, a)
 		}
 	}
+	a, failed := s.call("mail_attachment", map[string]any{"id": id, "number": 1, "raw": true})
+	if _, theirs := split(t, a); failed || theirs != "BEGIN:VCALENDAR\nBEGIN:VEVENT\nSUMMARY:Drinks\nDTSTART:20261231T200000Z\nX-SECRET:x\nEND:VEVENT\nEND:VCALENDAR\n" {
+		t.Error(a)
+	}
+	if a, failed := s.call("mail_attachment", map[string]any{"id": id, "number": 3, "raw": true}); !failed {
+		t.Error(a)
+	}
 	// A long one comes in parts.
-	a, _ := s.call("mail_attachment", map[string]any{"id": id, "number": 4})
+	a, _ = s.call("mail_attachment", map[string]any{"id": id, "number": 4})
 	if !strings.Contains(a, "Characters 0 to 20000 of 40000; for the rest, call again with offset=20000.") {
 		t.Errorf("%.200s", a)
 	}

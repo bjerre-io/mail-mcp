@@ -25,6 +25,7 @@ const (
 	Unsure   = "unsure" // it may have been sent
 	Rejected = "rejected"
 	Replaced = "replaced" // by a later request of the agent's
+	Rewrite  = "rewrite"  // the owner asked for another version, and it isn't there yet
 )
 
 var (
@@ -61,7 +62,7 @@ func (s *Store) Ask(ctx context.Context, r Request) (id int64, err error) {
 		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 			if r.Replaces != 0 {
 				t, err := tx.Exec(ctx, `UPDATE outbox SET state = 'replaced', decided_at = now()
-					WHERE id = $1 AND `+stateNow+` IN ('waiting', 'expired', 'rejected', 'failed')`, r.Replaces)
+					WHERE id = $1 AND `+stateNow+` IN ('waiting', 'expired', 'rejected', 'failed', 'rewrite')`, r.Replaces)
 				if err != nil {
 					return err
 				}
@@ -79,6 +80,9 @@ func (s *Store) Ask(ctx context.Context, r Request) (id int64, err error) {
 			if err := tx.QueryRow(ctx, `INSERT INTO outbox (recipient, subject, body, answers, message_id, in_reply_to, refs, html)
 				VALUES ($1, $2, $3, NULLIF($4::bigint, 0), $5, $6, $7, $8) RETURNING id`,
 				r.To, r.Subject, r.Body, r.Answers, r.MessageID, r.InReplyTo, r.Refs, r.HTML).Scan(&id); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `UPDATE outbox SET replaced_by = $1 WHERE id = $2`, id, r.Replaces); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(ctx, dropEnded); err != nil { // those of the replaced one
@@ -102,18 +106,21 @@ type Item struct {
 	FirstTime                  bool // nothing was sent to this address before
 	HTML                       string
 	Files                      []File
+	ReplacedBy, Replaces       int64      // the next and the previous version; 0: none
+	ReportedAt                 *time.Time // when the agent was shown the decision
 }
 
 const itemColumns = `id, asked_at, recipient, subject, body, coalesce(answers, 0), message_id, in_reply_to, refs,
 	` + stateNow + `, note, problem, decided_at,
 	NOT EXISTS (SELECT 1 FROM outbox AS o WHERE o.recipient = outbox.recipient AND o.state = 'sent' AND o.id <> outbox.id),
-	html, coalesce((SELECT jsonb_agg(` + fileJSON + ` ORDER BY a.id) FROM attachment AS a WHERE a.request = outbox.id), '[]')`
+	html, coalesce((SELECT jsonb_agg(` + fileJSON + ` ORDER BY a.id) FROM attachment AS a WHERE a.request = outbox.id), '[]'),
+	coalesce(replaced_by, 0), coalesce((SELECT o.id FROM outbox AS o WHERE o.replaced_by = outbox.id), 0), reported_at`
 
 // Outbox returns the newest n requests, those that somebody has to look at first.
 func (s *Store) Outbox(ctx context.Context, n int) (items []Item, err error) {
 	err = s.small(ctx, func(ctx context.Context) error {
 		rows, err := s.pool.Query(ctx, `SELECT `+itemColumns+` FROM outbox
-			ORDER BY `+stateNow+` IN ('waiting', 'failed', 'unsure', 'sending') DESC, id DESC LIMIT $1`, n)
+			ORDER BY `+stateNow+` IN ('waiting', 'failed', 'unsure', 'sending', 'rewrite') DESC, id DESC LIMIT $1`, n)
 		if err != nil {
 			return err
 		}
@@ -167,8 +174,15 @@ func (s *Store) EndSending(ctx context.Context, id int64, state, problem string)
 
 // Reject keeps the request from being sent; the agent can read the note.
 func (s *Store) Reject(ctx context.Context, id int64, note string) error {
-	return s.decided(s.change(ctx, `UPDATE outbox SET state = 'rejected', note = $2, decided_at = now()
-		WHERE id = $1 AND `+stateNow+` IN ('waiting', 'failed')`, id, note))
+	return s.decided(s.change(ctx, `UPDATE outbox SET state = 'rejected', note = CASE WHEN $2 = '' THEN note ELSE $2 END,
+		decided_at = now(), reported_at = NULL, announced = 0
+		WHERE id = $1 AND `+stateNow+` IN ('waiting', 'failed', 'rewrite')`, id, note))
+}
+
+// Rewrite asks the agent for another version, which is a new request that replaces this one.
+func (s *Store) Rewrite(ctx context.Context, id int64, note string) error {
+	return s.decided(s.change(ctx, `UPDATE outbox SET state = 'rewrite', note = $2, decided_at = now()
+		WHERE id = $1 AND `+stateNow+` IN ('waiting', 'failed', 'expired')`, id, note))
 }
 
 // WasSent settles a request of which nobody knew whether it was sent.
@@ -189,7 +203,7 @@ func (s *Store) decided(err error) error {
 func (s *Store) Reported(ctx context.Context, ids []int64) error {
 	return s.small(ctx, func(ctx context.Context) error {
 		_, err := s.pool.Exec(ctx, `UPDATE outbox SET reported_at = now()
-			WHERE id = ANY($1::bigint[]) AND state IN ('sent', 'rejected') AND reported_at IS NULL`, ids)
+			WHERE id = ANY($1::bigint[]) AND state IN ('sent', 'rejected', 'rewrite') AND reported_at IS NULL`, ids)
 		return err
 	})
 }

@@ -76,13 +76,19 @@ func Events(ics string) (string, error) {
 		return "", ErrNone
 	}
 	var b strings.Builder
+	if method = strings.TrimSpace(method); len(method) > 30 {
+		method = method[:30]
+	}
 	switch method {
+	case "":
 	case "REQUEST":
-		b.WriteString("An invitation, or a change to one.\n")
+		b.WriteString("Method: REQUEST, an invitation or a change to one\n")
 	case "CANCEL":
-		b.WriteString("A cancellation.\n")
+		b.WriteString("Method: CANCEL, a cancellation\n")
 	case "REPLY":
-		b.WriteString("An answer to an invitation.\n")
+		b.WriteString("Method: REPLY, an answer to an invitation\n")
+	default:
+		b.WriteString("Method: " + method + "\n")
 	}
 	for i, e := range events {
 		if i == maxEvents {
@@ -129,7 +135,7 @@ func parse(l string) (property, bool) {
 }
 
 var labels = []struct{ name, label string }{
-	{"SUMMARY", "Title"}, {"DTSTART", "Start"}, {"DTEND", "End"}, {"DURATION", "Duration"}, {"RRULE", "Repeats"},
+	{"UID", "UID"}, {"SEQUENCE", "Sequence"}, {"SUMMARY", "Title"}, {"DTSTART", "Start"}, {"DTEND", "End"}, {"DURATION", "Duration"}, {"RRULE", "Repeats"},
 	{"RDATE", "Also on"}, {"EXDATE", "Not on"}, {"RECURRENCE-ID", "Changes only the one on"}, {"LOCATION", "Place"},
 	{"STATUS", "Status"}, {"ORGANIZER", "Organizer"}, {"ATTENDEE", "Guest"}, {"URL", "Link"}, {"DESCRIPTION", "Description"},
 }
@@ -152,6 +158,12 @@ func describe(b *strings.Builder, e []property) {
 				v = strings.TrimSpace(p.params["CN"] + " <" + cutPrefixFold(p.value, "mailto:") + ">")
 				if s := p.params["PARTSTAT"]; s != "" {
 					v += ", " + strings.ToLower(s)
+				}
+				if s := p.params["ROLE"]; s != "" {
+					v += ", " + strings.ToLower(s)
+				}
+				if strings.EqualFold(p.params["RSVP"], "TRUE") {
+					v += ", an answer is wanted"
 				}
 			case "RRULE", "DURATION", "URL":
 				v = p.value

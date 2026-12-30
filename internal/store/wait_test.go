@@ -243,3 +243,38 @@ func TestAnnounceDecisions(t *testing.T) {
 	}
 	s.want(t, "a decision after a flood", true)
 }
+
+func TestAnnounceRewrite(t *testing.T) {
+	s, ctx := open(t), t.Context()
+	s.put(t, "")
+	s.want(t, "a mail", true)
+	// Two rounds, right after the last wake-up.
+	one := s.ask(t, "ann@example.org", 0)
+	if err := s.Rewrite(ctx, one, "Shorter"); err != nil {
+		t.Fatal(err)
+	}
+	s.want(t, "a rewrite", true)
+	if again := s.want(t, "the same one", false); again == 0 {
+		t.Error("the gap is forgotten")
+	}
+	if err := s.Reported(ctx, []int64{one}); err != nil || s.state(t, one, Rewrite).ReportedAt == nil {
+		t.Errorf("not noted as told: %v", err)
+	}
+	two := s.ask(t, "ann@example.org", one)
+	if s.state(t, one, Replaced).ReplacedBy != two || s.state(t, two, Waiting).Replaces != one {
+		t.Error("the versions don't know each other")
+	}
+	if err := s.Rewrite(ctx, two, "Shorter still"); err != nil {
+		t.Fatal(err)
+	}
+	s.want(t, "the second round", true)
+	if _, err := s.StartSending(ctx, two); err != ErrState {
+		t.Errorf("sent while it is rewritten: %v", err)
+	}
+	// Given up: the agent hears that too, and the note stays.
+	if err := s.Reject(ctx, two, ""); err != nil || s.state(t, two, Rejected).Note != "Shorter still" {
+		t.Error(err)
+	}
+	s.later(t, "3 minutes")
+	s.want(t, "given up", true)
+}

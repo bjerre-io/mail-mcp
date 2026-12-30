@@ -164,7 +164,7 @@ const (
 	// be sent again until its time is over.
 	dropEnded = `UPDATE attachment SET content = NULL FROM outbox
 		WHERE outbox.id = attachment.request AND content IS NOT NULL
-		  AND (state IN ('sent', 'rejected', 'replaced') OR asked_at < now() - interval '48 hours' AND ` + stateNow + ` <> 'sending')`
+		  AND (state IN ('sent', 'rejected', 'replaced', 'rewrite') OR asked_at < now() - interval '48 hours' AND ` + stateNow + ` <> 'sending')`
 )
 
 // DropFiles deletes the content that is no longer needed. It also runs every hour, for

@@ -51,6 +51,10 @@ nothing else, and only its hash is kept.
 A mail is new until the agent marks it with `mail_seen`. It is announced once, and once more
 if it isn't marked within 10 minutes; there is at most one wake-up in 2 minutes and 60 a day.
 
+On the page the owner sends a mail, rejects it, or asks for changes with a note. Then the agent is
+woken at once, and the page waits and goes on to the new version by itself. That is a request of its
+own: it needs its own click, and the page says if the address, the subject or the files are others.
+
 The owner's decision on a request, sent or rejected, is announced in the same way and with the same
 word, until `outbox_status` has shown it. The day's limit doesn't hold it back.
 
@@ -71,7 +75,7 @@ most. A mail is marked as being sent before the relay is called, so it is never 
 by itself. If the relay's answer is lost, the page says so and the owner decides.
 
 ### Opening what came attached
-`mail_attachment` opens calendar files (their events as fields), plain text, PDF (its text) and
+`mail_attachment` opens calendar files (their events as fields, or the file itself with `raw`, to import it), plain text, PDF (its text) and
 pictures up to 5 MB, if the content is what the name or type says; nothing else. It reads the raw
 message, so it works for 90 days. All of it is untrusted content, in a signed mail too. PDFs are
 read by a process of their own (`internal/pdftext`: the same program, without the environment,
@@ -89,7 +93,7 @@ and loads nothing, with the links listed.
 once, for one file, for 10 minutes. The agent then gives the file's id to `mail_request_send`; small
 text files can go in the call itself. At most 5 files and 10 MB a mail; pictures, PDF, plain text,
 CSV, calendar and JSON, and only if the content is of that type. The content is deleted when the
-mail is sent, rejected, replaced or expired; name, type, size and hash stay.
+mail is sent, rejected, replaced, expired or to be rewritten; name, type, size and hash stay.
 
 ### Signing
 With `SIGNING_KEY` and `SIGNING_FINGERPRINT` set, every mail is signed (PGP/MIME) after the owner
@@ -100,7 +104,11 @@ because the key has expired, it isn't sent. No tool reaches the key.
 If that key has a subkey for encryption, mail that comes encrypted to it (PGP/MIME) is decrypted
 when it arrives, and a signature inside is checked like any other. The text is stored decrypted, so
 that it can be read and searched; the raw message stays as it came. `mail_read` says whether a mail
-came encrypted, or that it can't be decrypted. Inline PGP isn't read, and outgoing mail isn't encrypted.
+came encrypted, or that it can't be decrypted. Inline PGP isn't read.
+
+Mail to the owner is encrypted: to `OWNER_PGP_KEY`, if it goes to an address which that key names.
+The signature is inside. Its subject stays readable. If it can't be encrypted, it isn't sent. Mail to
+anybody else goes out signed but readable, and the page says which of the two it is.
 
 ## Quarantine
 A mail is kept, but marked, unless all of this holds: it was sent to `MAILBOX`; the first

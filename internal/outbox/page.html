@@ -13,14 +13,24 @@
 <p><a href="/">All mails</a></p>
 <h1>{{state .State}}</h1>
 {{with .Problem}}<p class="warn">{{.}}</p>{{end}}
+{{if eq .State "rewrite"}}<p class="said">{{if $.Late}}There is no new version yet. Ask the agent in the chat; it can still come.
+{{else if .ReportedAt}}The agent has your note and is writing.{{else}}The agent is being told.{{end}} The new version appears here by itself, and waits for you.</p>{{end}}
+{{if .ReplacedBy}}<p><a href="/{{.ReplacedBy}}">The newer version</a></p>{{end}}
 <dl>
 <dt>To</dt><dd class="to">{{.To}}</dd>
 <dt>From</dt><dd>{{$.Sender}}</dd>
 <dt>Subject</dt><dd>{{.Subject}}</dd>
 <dt>Asked</dt><dd>{{time .AskedAt}}</dd>
+{{if $.Open}}<dt>Encryption</dt><dd>{{if $.Sealed}}It will be encrypted to your key. The subject stays readable on the way.{{else}}None: only mail to your own address is encrypted.{{end}}</dd>{{end}}
 {{if and $.Signed $.Open}}<dt>Signature</dt><dd>It will be signed with PGP, key <small>{{$.Signed}}</small></dd>{{end}}
 {{with .Note}}<dt>Your note</dt><dd>{{.}}</dd>{{end}}
 </dl>
+{{$now := .}}{{with $.Before}}
+<p class="said">A new version of <a href="/{{.ID}}">this one</a>.{{with .Note}} Your note was: {{.}}{{end}}</p>
+{{if ne .To $now.To}}<p class="warn">It goes to another address than before: that was {{.To}}</p>{{end}}
+{{if ne .Subject $now.Subject}}<p class="warn">It has another subject than before: that was {{.Subject}}</p>{{end}}
+{{if $.Files}}<p class="warn">Its attachments are not the same as before.</p>{{end}}
+{{end}}
 {{if and .FirstTime $.Open}}<p class="warn">First mail to this address.</p>{{end}}
 {{if .HTML}}
 <h2>As it looks</h2>
@@ -28,6 +38,7 @@
 {{with $.Links}}<h2>Links</h2>
 <ul>{{range .}}<li>{{.Text}}<br><b>{{.URL}}</b></li>{{end}}</ul>{{end}}
 {{end}}
+{{with $.Before}}<details><summary>The text before</summary><pre class="old">{{.Body}}</pre></details>{{end}}
 <h2>{{if .HTML}}The same as plain text{{else}}Text{{end}}, {{len (runes .Body)}} characters</h2>
 <pre class="mail">{{.Body}}</pre>
 {{if .Files}}
@@ -47,13 +58,14 @@
 <button>It was sent</button></form>
 {{end}}
 {{if .Reject}}
-<form method="post" action="/{{.Item.ID}}/reject"><input type="hidden" name="token" value="{{.Token}}">
-<label for="note">Note to the agent, if you want</label>
+<form method="post" action="/{{.Item.ID}}/rewrite"><input type="hidden" name="token" value="{{.Token}}">
+{{if ne .Item.State "rewrite"}}<label for="note">What should change? Or why not?</label>
 <textarea id="note" name="note" rows="3" maxlength="1000"></textarea>
-<button>Reject</button></form>
+<button>Ask for changes</button>{{end}}
+<button formaction="/{{.Item.ID}}/reject">Reject</button></form>
 {{end}}
 {{with .Letter}}
-{{if eq .Encryption "yes"}}<p class="warn">The mail it answers came encrypted. This answer goes out unencrypted, with anything it quotes.</p>{{end}}
+{{if and (eq .Encryption "yes") (not $.Sealed)}}<p class="warn">The mail it answers came encrypted. This answer goes out unencrypted, with anything it quotes.</p>{{end}}
 <h2>The mail it answers</h2>
 <dl><dt>From</dt><dd>{{line .From}}</dd><dt>Subject</dt><dd>{{line .Subject}}</dd></dl>
 <pre class="old">{{shown .Text}}{{if gt .Length (len (runes .Text))}}

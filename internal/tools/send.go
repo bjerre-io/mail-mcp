@@ -77,8 +77,8 @@ func (t *tools) addSending(s *mcp.Server) {
 		Name:        "outbox_status",
 		Annotations: &mcp.ToolAnnotations{Title: "What became of your mails", ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &no},
 		Description: "Your last requests to send, with their state: waiting (your user hasn't decided), sent, rejected (perhaps with a " +
-			"note for you), expired (nobody decided in 48 hours), failed, unsure (it may have been sent) or replaced. Look here when you are woken: your user may have decided. " +
-			"If a rejection's note asks for changes, make a new request with replaces.",
+			"note for you), rewrite (your user is waiting on the page for a new version: do it at once), expired (nobody decided in 48 hours), failed, unsure (it may have been sent) or replaced. Look here when you are woken: your user may have decided. " +
+			"For rewrite, or if a rejection's note asks for changes, make a new request with replaces, changed as the note says; the page shows it by itself.",
 	}, t.outboxStatus)
 }
 
@@ -315,7 +315,7 @@ func (t *tools) outboxStatus(ctx context.Context, _ *mcp.CallToolRequest, _ stru
 	var b strings.Builder
 	var decided []int64
 	for _, i := range items {
-		if i.State == store.Sent || i.State == store.Rejected {
+		if i.State == store.Sent || i.State == store.Rejected || i.State == store.Rewrite {
 			decided = append(decided, i.ID)
 		}
 		what := fmt.Sprintf("subject %q", i.Subject)
@@ -331,6 +331,9 @@ func (t *tools) outboxStatus(ctx context.Context, _ *mcp.CallToolRequest, _ stru
 		}
 		if i.Note != "" {
 			fmt.Fprintf(&b, ". Your user's note: %q", i.Note)
+		}
+		if i.State == store.Rewrite {
+			fmt.Fprintf(&b, ". Your user is waiting on the page: call mail_request_send now, with replaces %d, the whole mail changed as the note says, and its files attached anew", i.ID)
 		}
 		b.WriteString("\n")
 	}

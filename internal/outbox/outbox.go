@@ -25,6 +25,7 @@ import (
 
 	"github.com/bjerre-io/mail-mcp/internal/files"
 	"github.com/bjerre-io/mail-mcp/internal/mailmsg"
+	"github.com/bjerre-io/mail-mcp/internal/pgp"
 	"github.com/bjerre-io/mail-mcp/internal/rich"
 	"github.com/bjerre-io/mail-mcp/internal/simplelogin"
 	"github.com/bjerre-io/mail-mcp/internal/smtpout"
@@ -37,6 +38,7 @@ type Store interface {
 	StartSending(ctx context.Context, id int64) (*store.Item, error)
 	EndSending(ctx context.Context, id int64, state, problem string) error
 	Reject(ctx context.Context, id int64, note string) error
+	Rewrite(ctx context.Context, id int64, note string) error
 	WasSent(ctx context.Context, id int64) error
 	Read(ctx context.Context, id int64, offset, n int) (*store.Full, error)
 	Quarantined(ctx context.Context, n int) ([]store.Held, error)
@@ -56,9 +58,10 @@ type Page struct {
 	Store    Store
 	Contacts Contacts
 	Relay    Relay
-	Owners   []string // the people let in, by their sub
-	Sender   string   // the alias, to show it
-	Signed   string   // the fingerprint of the key that mail is signed with; "": it isn't
+	Owners   []string    // the people let in, by their sub
+	Sender   string      // the alias, to show it
+	Keys     *pgp.Reader // encrypts what goes to the owner; nil: nothing is
+	Signed   string      // the fingerprint of the key that mail is signed with; "": it isn't
 	Log      *slog.Logger
 
 	secret [32]byte // for the forms' tokens; new at each start
@@ -71,6 +74,7 @@ const (
 	maxNote   = 1000
 	lookup    = 25 * time.Second // finding the reverse alias takes two calls
 	afterward = 10 * time.Second
+	waitsLong = 5 * time.Minute // for a new version
 )
 
 //go:embed page.html style.css
@@ -92,6 +96,7 @@ var page = template.Must(template.New("page.html").Funcs(template.FuncMap{
 		return map[string]string{
 			store.Waiting: "Waiting for you", store.Expired: "Expired, not sent", store.Sending: "Being sent", store.Sent: "Sent",
 			store.Failed: "Not sent", store.Unsure: "May have been sent", store.Rejected: "Rejected", store.Replaced: "Replaced by a newer one",
+			store.Rewrite: "Waiting for the new version",
 		}[s]
 	},
 }).ParseFS(assets, "page.html"))
@@ -106,8 +111,13 @@ func (p *Page) Handler() http.Handler {
 	mux.HandleFunc("GET /style.css", func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, assets, "style.css") })
 	mux.HandleFunc("POST /{id}/send", p.decide(p.send))
 	mux.HandleFunc("POST /{id}/reject", p.decide(func(r *http.Request, id int64) error {
-		note := []rune(strings.TrimSpace(mailmsg.Shown(mailmsg.Clean(r.PostFormValue("note")))))
-		return p.Store.Reject(r.Context(), id, string(note[:min(len(note), maxNote)]))
+		return p.Store.Reject(r.Context(), id, note(r))
+	}))
+	mux.HandleFunc("POST /{id}/rewrite", p.decide(func(r *http.Request, id int64) error {
+		if note(r) == "" {
+			return errNoNote
+		}
+		return p.Store.Rewrite(r.Context(), id, note(r))
 	}))
 	mux.HandleFunc("POST /{id}/was-sent", p.decide(func(r *http.Request, id int64) error { return p.Store.WasSent(r.Context(), id) }))
 	// Refuses a POST that another site's page makes the browser send.
@@ -130,14 +140,25 @@ func (p *Page) Handler() http.Handler {
 	})
 }
 
+var errNoNote = errors.New("nothing says what to change")
+
+func note(r *http.Request) string {
+	n := []rune(strings.TrimSpace(mailmsg.Shown(mailmsg.Clean(r.PostFormValue("note")))))
+	return string(n[:min(len(n), maxNote)])
+}
+
 type view struct {
 	Said, Sender, Signed, Token string
+	Sealed                      bool // it goes, or went, out encrypted
 	Items                       []store.Item
 	Held                        []store.Held
 	Item                        *store.Item
 	Letter                      *store.Full
 	Links                       []rich.Link
 	Open, Send, Reject, Settle  bool
+	Before                      *store.Item // the version that this one replaces
+	Files                       bool        // the two have different files
+	Late                        bool        // the new version should have been there by now
 }
 
 func (p *Page) render(w http.ResponseWriter, code int, v view) {
@@ -171,6 +192,7 @@ func (p *Page) list(w http.ResponseWriter, r *http.Request) {
 		p.away(w, r, err)
 		return
 	}
+	w.Header().Set("Refresh", "10") // nothing on this page can be lost
 	p.render(w, http.StatusOK, view{Items: items, Held: held})
 }
 
@@ -193,16 +215,42 @@ func (p *Page) one(w http.ResponseWriter, r *http.Request, code int, id int64, s
 		p.away(w, r, err)
 		return
 	}
+	// The page that waited for a new version goes on to it. Asked for in any other way, the
+	// old version stays readable.
+	if r.Method == http.MethodGet && item.ReplacedBy != 0 && r.URL.Query().Has("next") {
+		http.Redirect(w, r, fmt.Sprintf("/%d", item.ReplacedBy), http.StatusSeeOther)
+		return
+	}
 	v := view{Said: said, Item: item, Token: p.token(r, id)}
+	if item.State == store.Rewrite {
+		// No script: the browser asks again. The page has no field that could be lost.
+		every := 3
+		if item.DecidedAt != nil && time.Since(*item.DecidedAt) > waitsLong {
+			v.Late, every = true, 30
+		}
+		w.Header().Set("Refresh", fmt.Sprintf("%d; url=/%d?next", every, id))
+	}
+	if item.Replaces != 0 {
+		if v.Before, err = p.Store.Request(r.Context(), item.Replaces); err != nil {
+			p.away(w, r, err)
+			return
+		}
+		v.Files = !slices.EqualFunc(item.Files, v.Before.Files, func(a, b store.File) bool {
+			return a.Name == b.Name && a.Type == b.Type && a.Size == b.Size
+		})
+	}
 	inTime := time.Since(item.AskedAt) < 48*time.Hour
 	switch item.State {
 	case store.Waiting:
 		v.Open, v.Send, v.Reject = true, true, true
+	case store.Rewrite:
+		v.Reject = true
 	case store.Failed:
 		v.Open, v.Send, v.Reject = true, inTime, true
 	case store.Unsure:
 		v.Open, v.Send, v.Settle = true, inTime, true
 	}
+	v.Sealed = p.Keys.Seals(item.To)
 	if item.HTML != "" {
 		if v.Links, err = rich.Links(item.HTML); err != nil {
 			p.away(w, r, err)
@@ -304,6 +352,8 @@ func (p *Page) decide(f func(r *http.Request, id int64) error) http.HandlerFunc 
 		switch err := f(r, id); {
 		case errors.Is(err, store.ErrState):
 			p.one(w, r, http.StatusConflict, id, "Nothing was done: this mail is no longer waiting.")
+		case errors.Is(err, errNoNote):
+			p.one(w, r, http.StatusBadRequest, id, "Nothing was done: write what should change.")
 		case errors.Is(err, store.ErrDayLimit):
 			p.one(w, r, http.StatusTooManyRequests, id, "Not sent: the limit of mails for one day is reached.")
 		case err != nil:
@@ -341,6 +391,9 @@ func (p *Page) send(r *http.Request, id int64) error {
 func (p *Page) deliver(ctx context.Context, item *store.Item) (state, problem string) {
 	mail := smtpout.Mail{Subject: item.Subject, Body: item.Body, HTML: item.HTML,
 		MessageID: item.MessageID, InReplyTo: item.InReplyTo, Refs: item.Refs}
+	if p.Keys.Seals(item.To) {
+		mail.Seal = p.Keys.Seal
+	}
 	for _, f := range item.Files {
 		_, data, err := p.Store.Content(ctx, item.ID, f.ID)
 		if err != nil {
@@ -366,7 +419,7 @@ func (p *Page) deliver(ctx context.Context, item *store.Item) (state, problem st
 	}
 	if errors.Is(err, smtpout.ErrSigning) {
 		p.Log.Error("outbox: not signed, so not sent", "id", item.ID, "err", err)
-		return store.Failed, "It can't be signed, so nothing was sent. Has the signing key expired?"
+		return store.Failed, "It can't be signed or encrypted, so nothing was sent. Has a key expired?"
 	}
 	// The relay's own words can hold an address: the log gets its code only.
 	why := "no connection, or it broke off"

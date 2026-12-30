@@ -32,7 +32,7 @@ func signature(s store.Signature) string {
 func encryption(s string) string {
 	switch s {
 	case pgp.Sealed:
-		return " It came encrypted. What you send isn't: say so to your user before you quote from it."
+		return " It came encrypted. What you send is encrypted only if it goes to your user's own address: tell your user before you quote from this mail to anybody else."
 	case pgp.Locked:
 		return " It is encrypted and can't be decrypted: it was made for another key, or is damaged. Tell your user."
 	}

@@ -33,14 +33,17 @@ type Signer interface {
 	Sign(part []byte, now time.Time) ([]byte, error)
 }
 
-// ErrSigning: the mail couldn't be signed, so nothing was sent.
-var ErrSigning = errors.New("the mail can't be signed")
+// ErrSigning: the mail couldn't be signed or encrypted, so nothing was sent.
+var ErrSigning = errors.New("the mail can't be signed or encrypted")
 
 type Mail struct {
 	Subject, Body              string
 	HTML                       string // the same as Body, formatted; "": plain text only
 	Files                      []File
 	MessageID, InReplyTo, Refs string
+	// Seal encrypts the content, and signs it (package pgp). nil: it goes out readable,
+	// signed by the relay's Signer.
+	Seal func(part []byte, now time.Time) ([]byte, error)
 }
 
 // Timeout is for the whole conversation.
@@ -153,7 +156,13 @@ func (r *Relay) message(to string, m Mail, now time.Time) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if r.Signer != nil {
+	if m.Seal != nil {
+		message, err := m.Seal(content, now)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrSigning, err)
+		}
+		content = sealed(message)
+	} else if r.Signer != nil {
 		if content, err = signed(r.Signer, content, now); err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrSigning, err)
 		}

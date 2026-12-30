@@ -110,7 +110,7 @@ func (r *Reader) decrypt(message []byte, arrived time.Time) (content []byte, sig
 	switch {
 	case !md.IsSigned:
 		sig.Verdict = None
-	case md.SignedBy == nil || r.Owner == nil || md.SignedBy.Entity != r.Owner.ring[0] || errors.Is(md.SignatureError, pgperrors.ErrUnknownIssuer):
+	case md.SignedBy == nil || r.Owner == nil || !bytes.Equal(md.SignedBy.Entity.PrimaryKey.Fingerprint, r.Owner.ring[0].PrimaryKey.Fingerprint) || errors.Is(md.SignatureError, pgperrors.ErrUnknownIssuer):
 		sig.Verdict = Unknown
 	case md.SignatureError != nil || md.Signature == nil:
 		sig.Verdict = Bad

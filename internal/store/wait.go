@@ -80,14 +80,20 @@ func (s *Store) Announce(ctx context.Context) (news bool, again time.Duration, e
 				return err
 			}
 			if ago != nil {
-				if left := wakeGap - time.Duration(*ago*float64(time.Second)); left > 0 {
-					again = left
-					return nil
+				again = max(0, wakeGap-time.Duration(*ago*float64(time.Second)))
+			}
+			if again > 0 {
+				// The owner is on the page and waits for another version: that is told at once.
+				var waits bool
+				if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM outbox
+					WHERE state = 'rewrite' AND reported_at IS NULL AND announced = 0)`).Scan(&waits); err != nil || !waits {
+					return err
 				}
+				again = 0
 			}
 			// The day's limit is for mail, which anybody can send. Only the owner decides.
 			t, err := tx.Exec(ctx, `UPDATE outbox SET announced = announced + 1, announced_at = now()
-				WHERE state IN ('sent', 'rejected') AND reported_at IS NULL AND announced < $1
+				WHERE state IN ('sent', 'rejected', 'rewrite') AND reported_at IS NULL AND announced < $1
 				  AND (announced = 0 OR announced_at < now() - $2::interval)`, announceMax, announceAgain)
 			if err != nil {
 				return err

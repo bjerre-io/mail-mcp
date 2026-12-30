@@ -23,6 +23,7 @@ type attachmentArgs struct {
 	ID     int64 `json:"id" jsonschema:"the mail's id"`
 	Number int   `json:"number" jsonschema:"which attachment, as mail_read numbers them, from 1"`
 	Offset int   `json:"offset,omitempty" jsonschema:"where to go on in a long text, as the earlier answer says"`
+	Raw    bool  `json:"raw,omitempty" jsonschema:"for a calendar file: the file itself instead of its events, e.g. to import it"`
 }
 
 // kind says how to open an attachment, going by its content and by its type or name; "":
@@ -78,15 +79,23 @@ func (t *tools) attachment(ctx context.Context, _ *mcp.CallToolRequest, a attach
 
 	first := fmt.Sprintf("Attachment %d of mail %d.", a.Number, a.ID) + signature(sig)
 	var body string
+	if a.Raw && what != "calendar" {
+		return problem("raw is for calendar files only."), nil, nil
+	}
 	switch what {
 	case "":
 		return problem("It can't be opened: only calendar files, plain text, PDF and pictures (PNG, JPEG, GIF, WebP) can, " +
 			"and only if the content is what the name or type says."), nil, nil
 	case "calendar":
+		if a.Raw {
+			body = strings.ReplaceAll(string(bytes.ToValidUTF8(data, []byte("\uFFFD"))), "\r\n", "\n")
+			first += " The calendar file as it is, but with plain line ends and without characters nobody would see:"
+			break
+		}
 		if body, err = calendar.Events(string(bytes.ToValidUTF8(data, []byte("\uFFFD")))); err != nil {
 			return problem("There are no events in this calendar file."), nil, nil
 		}
-		first += " The calendar file's events:"
+		first += " The calendar file's events; with raw you get the file itself:"
 	case "text":
 		body = decoded()
 	case "pdf":

@@ -32,6 +32,15 @@ func signed(s Signer, part []byte, now time.Time) ([]byte, error) {
 	return multi(`signed; micalg=pgp-sha256; protocol="application/pgp-signature"`, [][]byte{part, sig}), nil
 }
 
+// sealed puts an encrypted part in a mail (PGP/MIME, RFC 3156).
+func sealed(message []byte) []byte {
+	return multi(`encrypted; protocol="application/pgp-encrypted"`, [][]byte{
+		[]byte("Content-Type: application/pgp-encrypted\r\nContent-Description: PGP/MIME version identification\r\n\r\nVersion: 1\r\n"),
+		append([]byte("Content-Type: application/octet-stream; name=\"encrypted.asc\"\r\n"+
+			"Content-Description: OpenPGP encrypted message\r\nContent-Disposition: inline; filename=\"encrypted.asc\"\r\n\r\n"), message...),
+	})
+}
+
 // entity returns the mail's content with its own headers, from Content-Type on:
 //
 //	multipart/mixed         if there are files that don't stand in the text
