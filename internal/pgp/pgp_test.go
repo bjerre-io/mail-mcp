@@ -93,7 +93,7 @@ func TestCheck(t *testing.T) {
 	} {
 		if r := k.Check([]byte(c.raw), now); r.Verdict != c.want {
 			t.Errorf("%s: %s, want %s", name, r.Verdict, c.want)
-		} else if (r.Verdict == Owner) != (len(r.Digest) == 32 && r.SignedAt.Equal(now)) {
+		} else if (r.Verdict == Owner) != (len(r.Digest) == 32 && r.SignedAt.Equal(now) && r.By == strings.ToUpper(hex.EncodeToString(owner.PrimaryKey.Fingerprint)) && len(r.With) >= 40 && r.Name != "") {
 			t.Errorf("%s: %+v", name, r)
 		}
 	}

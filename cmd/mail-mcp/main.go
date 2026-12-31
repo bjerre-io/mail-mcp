@@ -21,6 +21,9 @@
 //	JWKS_URL           the issuer's keys (default: ISSUER with oidc/certs, as Rauthy has it)
 //	ALLOWED_GROUPS     comma-separated; one of them is needed
 //	ALLOWED_SUBJECTS   comma-separated: the only people let in, by their tokens' sub
+//	INSTRUCTION_LINE   the first line of a signed mail that is an instruction to the agent,
+//	                   e.g. "Instruction for Agent:". None is one unless set
+//	TIME_ZONE          UTC: of the days and times in instructions, e.g. Europe/Paris
 //
 // Sending, off unless OUTBOX_URL is set; then all of these have to be there too, and
 // reading has to be on:
@@ -55,6 +58,7 @@ import (
 
 	"github.com/bjerre-io/mail-mcp/internal/attach"
 	"github.com/bjerre-io/mail-mcp/internal/auth"
+	"github.com/bjerre-io/mail-mcp/internal/command"
 	"github.com/bjerre-io/mail-mcp/internal/ingest"
 	"github.com/bjerre-io/mail-mcp/internal/origin"
 	"github.com/bjerre-io/mail-mcp/internal/outbox"
@@ -267,7 +271,12 @@ func addMCP(ctx context.Context, mux *http.ServeMux, box mailbox, out *tools.Out
 		BearerMethodsSupported: []string{"header"},
 		ResourceName:           "Mailbox",
 	}))
-	server := tools.NewServer(box, u.Scheme+"://"+u.Host+wait.Path, out, version, log)
+	zone, err := time.LoadLocation(env("TIME_ZONE", "UTC"))
+	if err != nil {
+		return fmt.Errorf("TIME_ZONE: %w", err)
+	}
+	form := command.Form{Line: os.Getenv("INSTRUCTION_LINE"), Zone: zone}
+	server := tools.NewServer(box, u.Scheme+"://"+u.Host+wait.Path, out, form, version, log)
 	server.AddReceivingMiddleware(endListens(ctx))
 	// Requests come over loopback with the public host name, which the SDK's guard against
 	// DNS rebinding would refuse; every request needs a token anyway.

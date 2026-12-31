@@ -15,6 +15,7 @@ import (
 	"mime/quotedprintable"
 	"net/mail"
 	"net/textproto"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -47,6 +48,10 @@ type Message struct {
 
 	Text        string // text/plain, or the HTML as plain text
 	Attachments []Attachment
+
+	// First is the first piece of text alone, up to where its HTML quotes something. Text
+	// has all pieces, and doesn't show where a quote in HTML begins.
+	First string
 }
 
 // ErrUnreadable: the headers can't be read, so nothing is known about the mail.
@@ -81,6 +86,7 @@ func Parse(raw []byte) (*Message, error) {
 	p := r.part(textproto.MIMEHeader(h), body, 0)
 	out.Text = strings.TrimSpace(Clean(p.text))
 	out.Attachments = p.attachments
+	out.First = strings.TrimSpace(Clean(r.first))
 	return out, nil
 }
 
@@ -96,6 +102,7 @@ type reader struct {
 	files int // attachments so far
 	want  int // keep the content of this one; 0: of none
 	found *found
+	first string
 }
 
 func (r *reader) part(h textproto.MIMEHeader, body []byte, depth int) part {
@@ -121,14 +128,31 @@ func (r *reader) part(h textproto.MIMEHeader, body []byte, depth int) part {
 	inline := disp != "attachment" && name == ""
 	switch {
 	case ctype == "text/plain" && inline:
-		return part{text: newlines(decodeCharset(params["charset"], data)), plain: true}
+		text := newlines(decodeCharset(params["charset"], data))
+		r.begins(text)
+		return part{text: text, plain: true}
 	case ctype == "text/html" && inline:
-		return part{text: htmlText(decodeCharset(params["charset"], data))}
+		text := decodeCharset(params["charset"], data)
+		own := text
+		if at := quote.FindStringIndex(text); at != nil {
+			own = text[:at[0]]
+		}
+		r.begins(htmlText(own))
+		return part{text: htmlText(text)}
 	}
 	if r.files++; r.files == r.want {
 		r.found = &found{data, params["charset"]}
 	}
 	return part{attachments: []Attachment{{Name: name, Type: Clean(ctype), Size: len(data)}}}
+}
+
+// quote finds where HTML starts to quote another mail.
+var quote = regexp.MustCompile(`(?i)<blockquote|<[a-z][^>]*(?:class|id|type)\s*=[^>]*(?:quote|cite|fwd|forward|replymsg|appendonsend)`)
+
+func (r *reader) begins(text string) {
+	if strings.TrimSpace(r.first) == "" {
+		r.first = text
+	}
 }
 
 func (r *reader) multi(ctype, boundary string, body []byte, depth int) part {

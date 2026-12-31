@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bjerre-io/mail-mcp/internal/command"
 	"github.com/bjerre-io/mail-mcp/internal/mailmsg"
 	"github.com/bjerre-io/mail-mcp/internal/pgtest"
 	"github.com/bjerre-io/mail-mcp/internal/store"
@@ -30,7 +31,7 @@ func connectOut(t *testing.T, box Mailbox, out *Outbox) *session {
 	var log bytes.Buffer
 	ctx := context.Background()
 	ct, st := mcp.NewInMemoryTransports()
-	srv := NewServer(box, "https://api.example.com/mail-wait", out, "test", slog.New(slog.NewTextHandler(&log, nil)))
+	srv := NewServer(box, "https://api.example.com/mail-wait", out, command.Form{Line: "Instruction for Agent:"}, "test", slog.New(slog.NewTextHandler(&log, nil)))
 	if _, err := srv.Connect(ctx, st, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +49,7 @@ func (s *session) call(tool string, args map[string]any) (answer string, failed 
 	if err != nil {
 		s.t.Fatalf("%s %v: %v", tool, args, err)
 	}
-	if (r.StructuredContent != nil) != (tool == "outbox_status" && !r.IsError) || len(r.Content) != 1 {
+	if (r.StructuredContent != nil) != ((tool == "outbox_status" || tool == "mail_read") && !r.IsError) || len(r.Content) != 1 {
 		s.t.Fatalf("%s: want one text, got %d and %v", tool, len(r.Content), r.StructuredContent)
 	}
 	return r.Content[0].(*mcp.TextContent).Text, r.IsError

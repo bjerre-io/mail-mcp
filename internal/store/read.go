@@ -114,8 +114,7 @@ func (s *Store) Read(ctx context.Context, id int64, offset, n int) (*Full, error
 			       `+signatureColumns+`
 			FROM message
 			WHERE `+visible+` AND id = $1`, id, offset, n, headerMax).
-			Scan(&m.ReceivedAt, &m.SentAt, &m.Alias, &m.From, &m.To, &m.Cc, &m.Subject, &m.Attachments, &m.Text, &m.Length, &m.Encryption,
-				&m.Signature.Verdict, &m.Signature.SignedAt, &m.Signature.Repeated)
+			Scan(append([]any{&m.ReceivedAt, &m.SentAt, &m.Alias, &m.From, &m.To, &m.Cc, &m.Subject, &m.Attachments, &m.Text, &m.Length, &m.Encryption}, m.Signature.to()...)...)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -155,7 +154,7 @@ func (s *Store) read(ctx context.Context, f func(context.Context, pgx.Tx) error)
 func (s *Store) Raw(ctx context.Context, id int64) (raw []byte, sig Signature, err error) {
 	err = s.read(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `SELECT raw, `+signatureColumns+` FROM message WHERE `+visible+` AND id = $1`, id).
-			Scan(&raw, &sig.Verdict, &sig.SignedAt, &sig.Repeated)
+			Scan(append([]any{&raw}, sig.to()...)...)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}

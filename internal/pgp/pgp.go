@@ -41,6 +41,8 @@ type Result struct {
 	// For Owner only:
 	SignedAt time.Time
 	Digest   []byte // the same for the same signed content and time, in whatever mail it comes
+	By, With string // the fingerprints of the primary key, and of the key that signed
+	Name     string // on the key
 }
 
 // Key is the owner's public key.
@@ -93,7 +95,7 @@ func (k *Key) Check(raw []byte, arrived time.Time) Result {
 	}
 	// What is shown was read from the whole mail. If the signed part alone reads otherwise,
 	// something is shown that nobody signed.
-	if n := len(m.Attachments) - 1; m.Text != inner.Text || n != len(inner.Attachments) ||
+	if n := len(m.Attachments) - 1; m.Text != inner.Text || m.First != inner.First || n != len(inner.Attachments) ||
 		n > 0 && !reflect.DeepEqual(m.Attachments[:n], inner.Attachments) {
 		return bad
 	}
@@ -112,8 +114,34 @@ func (k *Key) Check(raw []byte, arrived time.Time) Result {
 	h := sha256.New()
 	binary.Write(h, binary.BigEndian, sig.CreationTime.Unix())
 	h.Write(signed)
-	return Result{Verdict: Owner, SignedAt: sig.CreationTime, Digest: h.Sum(nil)}
+	return owned(sig, signer, h.Sum(nil))
 }
+
+// owned is the result for a signature that was found valid. If it isn't clear which of the
+// owner's keys made it, it doesn't count.
+func owned(sig *packet.Signature, signer *openpgp.Entity, digest []byte) Result {
+	if sig.IssuerKeyId == nil {
+		return Result{Verdict: Bad}
+	}
+	r := Result{Verdict: Owner, SignedAt: sig.CreationTime, Digest: digest, By: print(signer.PrimaryKey)}
+	if id := signer.PrimaryIdentity(); id != nil {
+		r.Name = mailmsg.Clean(id.Name)
+	}
+	if signer.PrimaryKey.KeyId == *sig.IssuerKeyId {
+		r.With = r.By
+	}
+	for _, k := range signer.Subkeys {
+		if k.PublicKey.KeyId == *sig.IssuerKeyId {
+			r.With = print(k.PublicKey)
+		}
+	}
+	if r.With == "" {
+		return Result{Verdict: Bad}
+	}
+	return r
+}
+
+func print(k *packet.PublicKey) string { return strings.ToUpper(hex.EncodeToString(k.Fingerprint)) }
 
 // signature returns the packets in the armored signature part.
 func signature(part []byte) ([]byte, error) {

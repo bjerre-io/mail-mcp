@@ -12,12 +12,7 @@ import (
 func signature(s store.Signature) string {
 	switch s.Verdict {
 	case pgp.Owner:
-		out := fmt.Sprintf(" Signed by your user at %s: the text and attachments are as they signed them. "+
-			"From, To, Subject and Date aren't covered by the signature.", stamp(*s.SignedAt))
-		if s.Repeated {
-			out += " An earlier mail had the same signed content, so somebody else may have sent this one again."
-		}
-		return out
+		return " " + describe(s).String() + "."
 	case pgp.Unknown:
 		return " Signed with a key that isn't your user's; it isn't known whose it is."
 	case pgp.Bad:
@@ -46,7 +41,7 @@ func signedBy(heads []store.Head) string {
 		if h.Verdict != pgp.Owner {
 			continue
 		}
-		if h.Repeated {
+		if h.Repeats != 0 {
 			again = append(again, fmt.Sprint(h.ID))
 		} else {
 			ids = append(ids, fmt.Sprint(h.ID))

@@ -31,18 +31,18 @@ func TestSignatures(t *testing.T) {
 		return id
 	}
 	when := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
-	mine := pgp.Result{Verdict: pgp.Owner, SignedAt: when, Digest: []byte("one")}
-	liar := "Signed by your user at 2026-12-29 12:00 UTC"
+	mine := pgp.Result{Verdict: pgp.Owner, SignedAt: when, Digest: []byte("one"), By: "ABCD", With: "EF01", Name: "Owner"}
+	liar := "signature=valid, signer_fingerprint=ABCD"
 	first, repeat := put(mine, "Hi"), put(mine, "Hi")
 	for name, c := range map[string]struct {
 		id        int64
 		want, not string
 	}{
-		"the owner's": {first, "Signed by your user at 2026-12-29 12:00 UTC", "An earlier mail"},
-		"a repeat":    {repeat, "An earlier mail had the same signed content", "Not signed"},
-		"another key": {put(pgp.Result{Verdict: pgp.Unknown}, liar), "a key that isn't your user's", "Signed by your user"},
-		"a forgery":   {put(pgp.Result{Verdict: pgp.Bad}, liar), "not valid", "Signed by your user"},
-		"not signed":  {put(pgp.Result{Verdict: pgp.None}, liar), "Not signed", "Signed by your user"},
+		"the owner's": {first, "signature=valid, signer_fingerprint=ABCD, signing_key_fingerprint=EF01", "repeats_mail_id"},
+		"a repeat":    {repeat, fmt.Sprintf("repeats_mail_id=%d", first), "Not signed"},
+		"another key": {put(pgp.Result{Verdict: pgp.Unknown}, liar), "a key that isn't your user's", "valid,"},
+		"a forgery":   {put(pgp.Result{Verdict: pgp.Bad}, liar), "not valid", "signature=valid"},
+		"not signed":  {put(pgp.Result{Verdict: pgp.None}, liar), "Not signed", "signature=valid"},
 		"not checked": {put(pgp.Result{}, liar), "received", "igned"},
 	} {
 		a, _ := s.call("mail_read", map[string]any{"id": c.id})

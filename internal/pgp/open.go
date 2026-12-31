@@ -118,7 +118,7 @@ func (r *Reader) decrypt(message []byte, arrived time.Time) (content []byte, sig
 		h := sha256.New()
 		binary.Write(h, binary.BigEndian, md.Signature.CreationTime.Unix())
 		h.Write(content)
-		sig = Result{Verdict: Owner, SignedAt: md.Signature.CreationTime, Digest: h.Sum(nil)}
+		sig = owned(md.Signature, md.SignedBy.Entity, h.Sum(nil))
 	}
 	return content, sig, nil
 }

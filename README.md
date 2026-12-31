@@ -38,7 +38,15 @@ With `OWNER_PGP_KEY` and `OWNER_PGP_FINGERPRINT` set, each mail is checked for t
 signature (PGP/MIME around the whole mail). `mail_list` and `mail_read` say the result before the
 markers, where no sender can write. Only the configured key counts, never one that came with a mail.
 A signature covers the text and attachments, not From, To, Subject or Date; a mail whose signed
-content came before is marked as a repeat. The result is kept with the mail, so changing the key
+content came before is marked as a repeat. `mail_read` gives all of this as data too: whether the signature
+is `valid`, `unknown_key`, `invalid` or `none`, the fingerprint of the key that made it, when, and a `signature_id`
+that stays the same in whatever mail the signed content comes.
+
+With `INSTRUCTION_LINE` set, a mail the owner signed whose first line is exactly that one holds an instruction.
+`mail_read` returns it apart from the rest: the first piece of text only, up to a quote, a forwarded mail or a
+separator, with the deadline if it has a line `Valid until: 2026-12-31`, perhaps with a time and a zone, or
+`Valid for: 2 hours`. A repeat is never one, since anybody who has a signed mail can send it again. What the
+agent does with an instruction is for its owner to tell it. The result is kept with the mail, so changing the key
 changes nothing for mail that was checked already.
 
 ## New mail

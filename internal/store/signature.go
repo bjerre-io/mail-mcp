@@ -13,11 +13,20 @@ import (
 type Signature struct {
 	Verdict  string // one of package pgp's; "": not checked
 	SignedAt *time.Time
-	Repeated bool // an earlier mail had the same signed content: somebody may have sent it again
+	Repeats  int64 // the first mail with the same signed content, if that is another: somebody may have sent it again
+	Digest   []byte
+	By, With string // the fingerprints of the primary key, and of the key that signed
+	Name     string
 }
 
 const signatureColumns = `coalesce(signature, ''), signed_at,
-	coalesce(EXISTS (SELECT 1 FROM message AS e WHERE e.signed_digest = message.signed_digest AND e.id < message.id), false)`
+	coalesce((SELECT min(e.id) FROM message AS e WHERE e.signed_digest = message.signed_digest AND e.id < message.id), 0),
+	signed_digest, signed_by, signed_with, signed_name`
+
+// to is where signatureColumns are read into.
+func (s *Signature) to() []any {
+	return []any{&s.Verdict, &s.SignedAt, &s.Repeats, &s.Digest, &s.By, &s.With, &s.Name}
+}
 
 // signed returns the values for a check's result, NULL where there is none.
 func signed(r pgp.Result) (verdict *string, at *time.Time, digest []byte) {
@@ -46,12 +55,13 @@ func (s *Store) CheckSignatures(ctx context.Context, check func(raw []byte, arri
 		if err != nil {
 			return n, err
 		}
-		verdict, at, digest := signed(check(raw, arrived))
+		r := check(raw, arrived)
+		verdict, at, digest := signed(r)
 		if verdict == nil {
 			return n, errors.New("the check gave no result")
 		}
-		if _, err := s.pool.Exec(ctx, `UPDATE message SET signature = $2, signed_at = $3, signed_digest = $4 WHERE id = $1`,
-			id, verdict, at, digest); err != nil {
+		if _, err := s.pool.Exec(ctx, `UPDATE message SET signature = $2, signed_at = $3, signed_digest = $4,
+			signed_by = $5, signed_with = $6, signed_name = $7 WHERE id = $1`, id, verdict, at, digest, r.By, r.With, r.Name); err != nil {
 			return n, err
 		}
 		n++
