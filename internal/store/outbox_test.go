@@ -33,7 +33,7 @@ func fails(t *testing.T, what string, got, want error) {
 
 func TestOutbox(t *testing.T) {
 	s, ctx := open(t), t.Context()
-	start := func(id int64) error { _, err := s.StartSending(ctx, id); return err }
+	start := func(id int64) error { _, err := s.StartSending(ctx, id, "owner"); return err }
 
 	// Sent once, however often and however quickly it is clicked.
 	one := s.ask(t, "ann@example.org", 0)
@@ -58,7 +58,7 @@ func TestOutbox(t *testing.T) {
 	if won != 1 {
 		t.Errorf("%d clicks send it", won)
 	}
-	fails(t, "rejected while sending", s.Reject(ctx, one, ""), ErrState)
+	fails(t, "rejected while sending", s.Reject(ctx, one, "owner", ""), ErrState)
 	fails(t, "settled while sending", s.WasSent(ctx, one), ErrState)
 	fails(t, "sent", s.EndSending(ctx, one, Sent, ""), nil)
 	fails(t, "sent again", start(one), ErrState)
@@ -79,14 +79,14 @@ func TestOutbox(t *testing.T) {
 	// Cut off: after a while it isn't known whether it was sent.
 	s.do(t, "UPDATE outbox SET tried_at = tried_at - interval '3 minutes' WHERE state = 'sending'")
 	s.state(t, two, Unsure)
-	fails(t, "reject what may be sent", s.Reject(ctx, two, ""), ErrState)
+	fails(t, "reject what may be sent", s.Reject(ctx, two, "owner", ""), ErrState)
 	fails(t, "replace what may be sent", func() error { _, err := s.Ask(ctx, Request{To: "x", Replaces: two}); return err }(), ErrState)
 	fails(t, "it was", s.WasSent(ctx, two), nil)
 	s.state(t, two, Sent)
 
 	// Rejected, replaced, expired: never sent.
 	three := s.ask(t, "c@example.org", 0)
-	fails(t, "reject", s.Reject(ctx, three, "too long"), nil)
+	fails(t, "reject", s.Reject(ctx, three, "owner", "too long"), nil)
 	if s.state(t, three, Rejected).Note != "too long" {
 		t.Error("the note isn't kept")
 	}
@@ -130,11 +130,11 @@ func TestOutboxLimits(t *testing.T) {
 	}
 	s.do(t, "INSERT INTO outbox (recipient, subject, body, message_id, in_reply_to, refs, state, tried_at) "+
 		"SELECT 'b@example.org', '', '', '', '', '', 'sent', now() - interval '23 hours' FROM generate_series(1, 50)")
-	_, err = s.StartSending(ctx, last)
+	_, err = s.StartSending(ctx, last, "owner")
 	fails(t, "the 51st of a day", err, ErrDayLimit)
 	s.state(t, last, Waiting)
 	s.do(t, "UPDATE outbox SET tried_at = tried_at - interval '2 hours'")
-	_, err = s.StartSending(ctx, last)
+	_, err = s.StartSending(ctx, last, "owner")
 	fails(t, "a day later", err, nil)
 }
 

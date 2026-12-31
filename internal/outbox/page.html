@@ -13,7 +13,8 @@
 <p><a href="/">All mails</a></p>
 <h1>{{state .State}}</h1>
 {{with .Problem}}<p class="warn">{{.}}</p>{{end}}
-{{if eq .State "rewrite"}}<p class="said">{{if $.Late}}There is no new version yet. Ask the agent in the chat; it can still come.
+{{if eq .State "rewrite"}}<p class="said">{{if $.Asleep}}The agent's computer is asleep and can't be told. Write to the agent in the chat: {{template "ask" .}}
+{{else if $.Late}}There is no new version yet. Write to the agent in the chat: {{template "ask" .}}
 {{else if .ReportedAt}}The agent has your note and is writing.{{else}}The agent is being told.{{end}} The new version appears here by itself, and waits for you.</p>{{end}}
 {{if .ReplacedBy}}<p><a href="/{{.ReplacedBy}}">The newer version</a></p>{{end}}
 <dl>
@@ -85,3 +86,4 @@
 </main>
 </body>
 </html>
+{{define "ask"}}<q>In the outbox I asked for changes to request {{.ID}}. Please make the new version.</q>{{end}}

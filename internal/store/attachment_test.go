@@ -78,7 +78,7 @@ func TestAttachments(t *testing.T) {
 	}
 	kept("replaced", one, false)
 	start := func() {
-		if _, err := s.StartSending(ctx, two); err != nil {
+		if _, err := s.StartSending(ctx, two, "owner"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -90,7 +90,7 @@ func TestAttachments(t *testing.T) {
 	fails(t, "end", s.EndSending(ctx, two, Sent, ""), nil)
 	kept("sent", two, false)
 	three, _ := ask(Request{Attach: []int64{s.upload(t, "d.txt", 5)}})
-	fails(t, "reject", s.Reject(ctx, three, ""), nil)
+	fails(t, "reject", s.Reject(ctx, three, "owner", ""), nil)
 	kept("rejected", three, false)
 	four, _ := ask(Request{Attach: []int64{s.upload(t, "e.txt", 5)}})
 	s.do(t, "UPDATE outbox SET asked_at = asked_at - interval '49 hours'")

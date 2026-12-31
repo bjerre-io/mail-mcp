@@ -196,7 +196,7 @@ func TestAnnounceDecisions(t *testing.T) {
 	s, ctx := open(t), t.Context()
 	sent := s.ask(t, "ann@example.org", 0)
 	s.want(t, "a request waits", false)
-	if _, err := s.StartSending(ctx, sent); err != nil {
+	if _, err := s.StartSending(ctx, sent, "owner"); err != nil {
 		t.Fatal(err)
 	}
 	s.want(t, "being sent", false)
@@ -216,7 +216,7 @@ func TestAnnounceDecisions(t *testing.T) {
 	s.want(t, "announced twice", false)
 
 	no := s.ask(t, "bob@example.org", 0)
-	if err := s.Reject(ctx, no, "Shorter"); err != nil {
+	if err := s.Reject(ctx, no, "owner", "Shorter"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Reported(ctx, []int64{no}); err != nil {
@@ -226,7 +226,7 @@ func TestAnnounceDecisions(t *testing.T) {
 
 	// A request that failed is still the owner's to decide on.
 	broken := s.ask(t, "cy@example.org", 0)
-	if _, err := s.StartSending(ctx, broken); err != nil {
+	if _, err := s.StartSending(ctx, broken, "owner"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.EndSending(ctx, broken, Failed, "refused"); err != nil {
@@ -238,7 +238,7 @@ func TestAnnounceDecisions(t *testing.T) {
 	s.do(t, "INSERT INTO wake SELECT now() - interval '1 hour' FROM generate_series(1, 60)")
 	s.put(t, "")
 	s.want(t, "too many wake-ups for mail", false)
-	if err := s.Reject(ctx, broken, ""); err != nil {
+	if err := s.Reject(ctx, broken, "owner", ""); err != nil {
 		t.Fatal(err)
 	}
 	s.want(t, "a decision after a flood", true)
@@ -250,7 +250,7 @@ func TestAnnounceRewrite(t *testing.T) {
 	s.want(t, "a mail", true)
 	// Two rounds, right after the last wake-up.
 	one := s.ask(t, "ann@example.org", 0)
-	if err := s.Rewrite(ctx, one, "Shorter"); err != nil {
+	if err := s.Rewrite(ctx, one, "owner", "Shorter"); err != nil {
 		t.Fatal(err)
 	}
 	s.want(t, "a rewrite", true)
@@ -260,21 +260,32 @@ func TestAnnounceRewrite(t *testing.T) {
 	if err := s.Reported(ctx, []int64{one}); err != nil || s.state(t, one, Rewrite).ReportedAt == nil {
 		t.Errorf("not noted as told: %v", err)
 	}
+	asked := s.state(t, one, Rewrite)
+	if asked.Action != "rewrite" || asked.DecidedBy != "owner" || asked.DecisionID == "" {
+		t.Errorf("the decision isn't kept: %+v", asked)
+	}
 	two := s.ask(t, "ann@example.org", one)
+	if r := s.state(t, one, Replaced); r.DecisionID != asked.DecisionID || !r.DecidedAt.Equal(*asked.DecidedAt) {
+		t.Error("the decision is lost when the agent has followed it")
+	}
 	if s.state(t, one, Replaced).ReplacedBy != two || s.state(t, two, Waiting).Replaces != one {
 		t.Error("the versions don't know each other")
 	}
-	if err := s.Rewrite(ctx, two, "Shorter still"); err != nil {
+	if err := s.Rewrite(ctx, two, "owner", "Shorter still"); err != nil {
 		t.Fatal(err)
 	}
 	s.want(t, "the second round", true)
-	if _, err := s.StartSending(ctx, two); err != ErrState {
+	if _, err := s.StartSending(ctx, two, "owner"); err != ErrState {
 		t.Errorf("sent while it is rewritten: %v", err)
 	}
 	// Given up: the agent hears that too, and the note stays.
-	if err := s.Reject(ctx, two, ""); err != nil || s.state(t, two, Rejected).Note != "Shorter still" {
+	before := s.state(t, two, Rewrite).DecisionID
+	if err := s.Reject(ctx, two, "owner", ""); err != nil || s.state(t, two, Rejected).Note != "Shorter still" {
 		t.Error(err)
 	}
 	s.later(t, "3 minutes")
 	s.want(t, "given up", true)
+	if i := s.state(t, two, Rejected); i.Action != "reject" || i.DecisionID == before {
+		t.Error("another decision has the same id")
+	}
 }

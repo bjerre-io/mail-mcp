@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/mail"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/bjerre-io/mail-mcp/internal/files"
@@ -77,8 +76,11 @@ func (t *tools) addSending(s *mcp.Server) {
 		Name:        "outbox_status",
 		Annotations: &mcp.ToolAnnotations{Title: "What became of your mails", ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &no},
 		Description: "Your last requests to send, with their state: waiting (your user hasn't decided), sent, rejected (perhaps with a " +
-			"note for you), rewrite (your user is waiting on the page for a new version: do it at once), expired (nobody decided in 48 hours), failed, unsure (it may have been sent) or replaced. Look here when you are woken: your user may have decided. " +
-			"For rewrite, or if a rejection's note asks for changes, make a new request with replaces, changed as the note says; the page shows it by itself.",
+			"note for you), rewrite (your user asked for another version), expired (nobody decided in 48 hours), failed, unsure (it may have been sent) or replaced. Look here when you are woken: your user may have decided. " +
+			"decision is your user's last one on the request: action (send, reject or rewrite), decision_id, which is another for each decision, " +
+			"decided_at, and note, the words they typed on the page. authenticated is true if this server recorded it from the outbox page while its " +
+			"owner was signed in; decided_by is that account's id. Mail can't set any of these. " +
+			"A new version is a new request with replaces set to the old one's id and its files attached anew. It waits for your user like any other.",
 	}, t.outboxStatus)
 }
 
@@ -300,45 +302,4 @@ func (t *tools) answerTo(l *store.Letter) string {
 		return a.Address
 	}
 	return ""
-}
-
-func (t *tools) outboxStatus(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
-	start := time.Now()
-	items, err := t.out.Store.Outbox(ctx, maxStatus)
-	if err != nil {
-		return t.failed(ctx, "outbox_status", err), nil, nil
-	}
-	t.log.Info("outbox_status", "requests", len(items), "ms", time.Since(start).Milliseconds())
-	if len(items) == 0 {
-		return text("The outbox is empty."), nil, nil
-	}
-	var b strings.Builder
-	var decided []int64
-	for _, i := range items {
-		if i.State == store.Sent || i.State == store.Rejected || i.State == store.Rewrite {
-			decided = append(decided, i.ID)
-		}
-		what := fmt.Sprintf("subject %q", i.Subject)
-		if i.Answers != 0 { // its subject may be the sender's words
-			what = fmt.Sprintf("answers mail %d", i.Answers)
-		}
-		fmt.Fprintf(&b, "Request %d, asked %s, to %s, %s: %s", i.ID, stamp(i.AskedAt), i.To, what, i.State)
-		if i.State == store.Waiting {
-			fmt.Fprintf(&b, ", %s/%d", t.out.URL, i.ID)
-		}
-		if n := len(i.Files); n > 0 {
-			fmt.Fprintf(&b, ", attachments: %d", n)
-		}
-		if i.Note != "" {
-			fmt.Fprintf(&b, ". Your user's note: %q", i.Note)
-		}
-		if i.State == store.Rewrite {
-			fmt.Fprintf(&b, ". Your user is waiting on the page: call mail_request_send now, with replaces %d, the whole mail changed as the note says, and its files attached anew", i.ID)
-		}
-		b.WriteString("\n")
-	}
-	if err := t.out.Store.Reported(ctx, decided); err != nil && ctx.Err() == nil {
-		t.log.Error("outbox_status: not noted as told", "err", err) // it will be announced again
-	}
-	return text(strings.TrimSpace(b.String())), nil, nil
 }

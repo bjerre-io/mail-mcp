@@ -4,9 +4,15 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bjerre-io/mail-mcp/internal/store"
 )
+
+// slept is a store that the agent's computer hasn't asked for a while.
+type slept struct{ *store.Store }
+
+func (slept) AskedForNews() time.Time { return time.Now().Add(-3 * time.Minute) }
 
 func (s *site) refresh(path string) (int, string, string) {
 	r := httptest.NewRequest("GET", "https://outbox.example.com"+path, nil)
@@ -39,6 +45,13 @@ func TestRewrite(t *testing.T) {
 	}
 	if code, r, _ := s.refresh(one + "?next"); code != 200 || r != "3; url="+one+"?next" {
 		t.Errorf("the page doesn't wait: %d %q", code, r)
+	}
+	if strings.Contains(body, "asleep") {
+		t.Error("asleep, though it has only just started")
+	}
+	s.page.Store = slept{s.db}
+	if body := s.state(one, "Waiting for the new version"); !strings.Contains(body, "asleep") || !strings.Contains(body, "changes to request 1.") {
+		t.Error("it doesn't say that the agent can't be told")
 	}
 	if err := s.db.Reported(t.Context(), []int64{1}); err != nil {
 		t.Fatal(err)

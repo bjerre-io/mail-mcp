@@ -35,10 +35,11 @@ import (
 type Store interface {
 	Outbox(ctx context.Context, n int) ([]store.Item, error)
 	Request(ctx context.Context, id int64) (*store.Item, error)
-	StartSending(ctx context.Context, id int64) (*store.Item, error)
+	StartSending(ctx context.Context, id int64, by string) (*store.Item, error)
 	EndSending(ctx context.Context, id int64, state, problem string) error
-	Reject(ctx context.Context, id int64, note string) error
-	Rewrite(ctx context.Context, id int64, note string) error
+	Reject(ctx context.Context, id int64, by, note string) error
+	Rewrite(ctx context.Context, id int64, by, note string) error
+	AskedForNews() time.Time
 	WasSent(ctx context.Context, id int64) error
 	Read(ctx context.Context, id int64, offset, n int) (*store.Full, error)
 	Quarantined(ctx context.Context, n int) ([]store.Held, error)
@@ -75,6 +76,7 @@ const (
 	lookup    = 25 * time.Second // finding the reverse alias takes two calls
 	afterward = 10 * time.Second
 	waitsLong = 5 * time.Minute // for a new version
+	asleep    = 2 * time.Minute // the agent's computer asks for news every minute at least
 )
 
 //go:embed page.html style.css
@@ -111,13 +113,13 @@ func (p *Page) Handler() http.Handler {
 	mux.HandleFunc("GET /style.css", func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, assets, "style.css") })
 	mux.HandleFunc("POST /{id}/send", p.decide(p.send))
 	mux.HandleFunc("POST /{id}/reject", p.decide(func(r *http.Request, id int64) error {
-		return p.Store.Reject(r.Context(), id, note(r))
+		return p.Store.Reject(r.Context(), id, who(r), note(r))
 	}))
 	mux.HandleFunc("POST /{id}/rewrite", p.decide(func(r *http.Request, id int64) error {
 		if note(r) == "" {
 			return errNoNote
 		}
-		return p.Store.Rewrite(r.Context(), id, note(r))
+		return p.Store.Rewrite(r.Context(), id, who(r), note(r))
 	}))
 	mux.HandleFunc("POST /{id}/was-sent", p.decide(func(r *http.Request, id int64) error { return p.Store.WasSent(r.Context(), id) }))
 	// Refuses a POST that another site's page makes the browser send.
@@ -142,6 +144,9 @@ func (p *Page) Handler() http.Handler {
 
 var errNoNote = errors.New("nothing says what to change")
 
+// who is the owner's sub: Handler has let nobody else in.
+func who(r *http.Request) string { return r.Header.Get("X-Forwarded-User") }
+
 func note(r *http.Request) string {
 	n := []rune(strings.TrimSpace(mailmsg.Shown(mailmsg.Clean(r.PostFormValue("note")))))
 	return string(n[:min(len(n), maxNote)])
@@ -159,6 +164,7 @@ type view struct {
 	Before                      *store.Item // the version that this one replaces
 	Files                       bool        // the two have different files
 	Late                        bool        // the new version should have been there by now
+	Asleep                      bool        // the agent can't be told: its computer doesn't ask for news
 }
 
 func (p *Page) render(w http.ResponseWriter, code int, v view) {
@@ -228,6 +234,7 @@ func (p *Page) one(w http.ResponseWriter, r *http.Request, code int, id int64, s
 		if item.DecidedAt != nil && time.Since(*item.DecidedAt) > waitsLong {
 			v.Late, every = true, 30
 		}
+		v.Asleep = item.ReportedAt == nil && time.Since(p.Store.AskedForNews()) > asleep
 		w.Header().Set("Refresh", fmt.Sprintf("%d; url=/%d?next", every, id))
 	}
 	if item.Replaces != 0 {
@@ -372,7 +379,7 @@ func (p *Page) decide(f func(r *http.Request, id int64) error) http.HandlerFunc 
 // is always noted.
 func (p *Page) send(r *http.Request, id int64) error {
 	ctx := context.WithoutCancel(r.Context())
-	item, err := p.Store.StartSending(ctx, id)
+	item, err := p.Store.StartSending(ctx, id, who(r))
 	if err != nil {
 		return err
 	}

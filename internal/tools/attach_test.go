@@ -57,7 +57,7 @@ func TestAttaching(t *testing.T) {
 	if _, data, err := db.Content(t.Context(), 1, i.Files[1].ID); err != nil || string(data) != "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n" {
 		t.Errorf("%q, %v", data, err)
 	}
-	if a, _ := s.call("outbox_status", nil); !strings.Contains(a, "attachments: 2") {
+	if a, _ := s.call("outbox_status", nil); !strings.Contains(a, "attachment_count=2") {
 		t.Error(a)
 	}
 	if log := s.log.String(); strings.Contains(log, "otter") || strings.Contains(log, key) {

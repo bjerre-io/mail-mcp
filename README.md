@@ -54,6 +54,13 @@ if it isn't marked within 10 minutes; there is at most one wake-up in 2 minutes 
 On the page the owner sends a mail, rejects it, or asks for changes with a note. Then the agent is
 woken at once, and the page waits and goes on to the new version by itself. That is a request of its
 own: it needs its own click, and the page says if the address, the subject or the files are others.
+An agent's computer that is asleep doesn't ask for news and can't be woken from here: if it hasn't asked
+for 2 minutes, the page says so, with a sentence for the chat.
+
+`outbox_status` reports each decision as data (`structuredContent`, and the same in the text): `action`, a
+`decision_id`, `decided_by` (the owner's `sub`, from the proxy), `decided_at` and the note. It never says
+what to do about it: agents take an order in a tool's answer for an injected one. `authenticated` is this
+server's word that the page recorded it, not a signature.
 
 The owner's decision on a request, sent or rejected, is announced in the same way and with the same
 word, until `outbox_status` has shown it. The day's limit doesn't hold it back.

@@ -47,11 +47,12 @@ func (w *world) Send(_ context.Context, _ simplelogin.Recipient, m smtpout.Mail)
 }
 
 type site struct {
-	t   *testing.T
-	h   http.Handler
-	db  *store.Store
-	w   *world
-	log bytes.Buffer
+	page *Page
+	t    *testing.T
+	h    http.Handler
+	db   *store.Store
+	w    *world
+	log  bytes.Buffer
 }
 
 func start(t *testing.T) *site {
@@ -62,8 +63,9 @@ func start(t *testing.T) *site {
 	}
 	t.Cleanup(db.Close)
 	s := &site{t: t, db: db, w: &world{}}
-	s.h = (&Page{Store: db, Contacts: s.w, Relay: s.w, Owners: []string{"owner"}, Sender: "agent@example.net",
-		Log: slog.New(slog.NewTextHandler(&s.log, nil))}).Handler()
+	s.page = &Page{Store: db, Contacts: s.w, Relay: s.w, Owners: []string{"owner"}, Sender: "agent@example.net",
+		Log: slog.New(slog.NewTextHandler(&s.log, nil))}
+	s.h = s.page.Handler()
 	return s
 }
 

@@ -48,7 +48,7 @@ func (s *session) call(tool string, args map[string]any) (answer string, failed 
 	if err != nil {
 		s.t.Fatalf("%s %v: %v", tool, args, err)
 	}
-	if r.StructuredContent != nil || len(r.Content) != 1 {
+	if (r.StructuredContent != nil) != (tool == "outbox_status" && !r.IsError) || len(r.Content) != 1 {
 		s.t.Fatalf("%s: want one text, got %d and %v", tool, len(r.Content), r.StructuredContent)
 	}
 	return r.Content[0].(*mcp.TextContent).Text, r.IsError

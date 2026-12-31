@@ -166,8 +166,16 @@ func (s *Store) CheckWaitKey(ctx context.Context, key string) (bool, error) {
 	}
 	want, err := s.waitKey(ctx)
 	got := sha256.Sum256([]byte(key))
-	return err == nil && subtle.ConstantTimeCompare(got[:], want) == 1, err
+	ok := err == nil && subtle.ConstantTimeCompare(got[:], want) == 1
+	if ok {
+		s.asked.Store(time.Now().Unix())
+	}
+	return ok, err
 }
+
+// AskedForNews is when the agent's computer last asked with the right key, or when this
+// process started if it hasn't since.
+func (s *Store) AskedForNews() time.Time { return time.Unix(s.asked.Load(), 0) }
 
 // HasWaitKey reports whether there is a valid key at all.
 func (s *Store) HasWaitKey(ctx context.Context) (bool, error) {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bjerre-io/mail-mcp/internal/mailmsg"
@@ -37,6 +38,8 @@ type Store struct {
 	keyMu    sync.Mutex
 	keyHash  []byte // the waiting key's, as the database had it; nil: there is none
 	keyUntil time.Time
+
+	asked atomic.Int64 // when the agent's computer last asked for news, in Unix seconds
 }
 
 // Open connects and migrates to the latest schema.
@@ -54,7 +57,9 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 		pool.Close()
 		return nil, err
 	}
-	return &Store{pool: pool, readers: make(chan struct{}, readers), one: make(chan struct{}, 1)}, nil
+	s := &Store{pool: pool, readers: make(chan struct{}, readers), one: make(chan struct{}, 1)}
+	s.asked.Store(time.Now().Unix()) // not known yet
+	return s, nil
 }
 
 func (s *Store) Close() { s.pool.Close() }
