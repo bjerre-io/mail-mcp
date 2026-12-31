@@ -312,3 +312,16 @@ func TestServeAll(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestHoldUnknown(t *testing.T) {
+	for _, c := range []struct {
+		what, page string
+		hold, ok   bool
+	}{{"", "", false, true}, {"show", "x", false, true}, {"hold", "https://outbox.example.com", true, true}, {"hold", "", false, false}, {"Hold", "x", false, false}} {
+		t.Setenv("UNKNOWN_SENDERS", c.what)
+		t.Setenv("OUTBOX_URL", c.page)
+		if hold, err := holdUnknown(); hold != c.hold || (err == nil) != c.ok {
+			t.Errorf("%q: %v %v", c.what, hold, err)
+		}
+	}
+}

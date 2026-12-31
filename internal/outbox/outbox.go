@@ -45,6 +45,14 @@ type Store interface {
 	Quarantined(ctx context.Context, n int) ([]store.Held, error)
 	Content(ctx context.Context, request, id int64) (*store.File, []byte, error)
 	DropFiles(ctx context.Context) error
+	Strangers(ctx context.Context, n, chars int) ([]store.Stranger, error)
+	Stranger(ctx context.Context, id int64, chars int) (*store.Stranger, error)
+	ShowOnce(ctx context.Context, id int64) error
+	Dismiss(ctx context.Context, id int64) error
+	DecideSender(ctx context.Context, id int64, block bool) error
+	Senders(ctx context.Context) ([]store.Sender, error)
+	SetSender(ctx context.Context, pattern string, block bool) error
+	ForgetSender(ctx context.Context, pattern string) error
 }
 
 type Contacts interface {
@@ -122,6 +130,7 @@ func (p *Page) Handler() http.Handler {
 		return p.Store.Rewrite(r.Context(), id, who(r), note(r))
 	}))
 	mux.HandleFunc("POST /{id}/was-sent", p.decide(func(r *http.Request, id int64) error { return p.Store.WasSent(r.Context(), id) }))
+	p.senders(mux)
 	// Refuses a POST that another site's page makes the browser send.
 	sameOrigin := http.NewCrossOriginProtection().Handler(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -156,6 +165,10 @@ type view struct {
 	Said, Sender, Signed, Token string
 	Sealed                      bool // it goes, or went, out encrypted
 	Items                       []store.Item
+	Strangers                   []store.Stranger
+	Stranger                    *store.Stranger
+	Senders                     []store.Sender
+	List                        bool // the page of senders
 	Held                        []store.Held
 	Item                        *store.Item
 	Letter                      *store.Full
@@ -187,7 +200,9 @@ func (p *Page) away(w http.ResponseWriter, r *http.Request, err error) {
 	http.Error(w, "The outbox can't be read right now. Try again in a minute.", http.StatusServiceUnavailable)
 }
 
-func (p *Page) list(w http.ResponseWriter, r *http.Request) {
+func (p *Page) list(w http.ResponseWriter, r *http.Request) { p.overview(w, r, http.StatusOK, "") }
+
+func (p *Page) overview(w http.ResponseWriter, r *http.Request, code int, said string) {
 	items, err := p.Store.Outbox(r.Context(), maxRows)
 	if err != nil {
 		p.away(w, r, err)
@@ -198,8 +213,15 @@ func (p *Page) list(w http.ResponseWriter, r *http.Request) {
 		p.away(w, r, err)
 		return
 	}
-	w.Header().Set("Refresh", "10") // nothing on this page can be lost
-	p.render(w, http.StatusOK, view{Items: items, Held: held})
+	strangers, err := p.Store.Strangers(r.Context(), maxRows, 0)
+	if err != nil {
+		p.away(w, r, err)
+		return
+	}
+	if r.Method == http.MethodGet {
+		w.Header().Set("Refresh", "10") // nothing on this page can be lost
+	}
+	p.render(w, code, view{Said: said, Items: items, Held: held, Strangers: strangers})
 }
 
 func (p *Page) show(w http.ResponseWriter, r *http.Request) {
@@ -336,10 +358,11 @@ func (p *Page) file(w http.ResponseWriter, r *http.Request) {
 	w.Write(data)
 }
 
-// token ties a form to this person and this mail.
-func (p *Page) token(r *http.Request, id int64) string {
+// token ties a form to this person and to what it is about: a request's id, or a name for
+// something else.
+func (p *Page) token(r *http.Request, about any) string {
 	m := hmac.New(sha256.New, p.secret[:])
-	fmt.Fprintf(m, "%d %s", id, r.Header.Get("X-Forwarded-User"))
+	fmt.Fprintf(m, "%v %s", about, r.Header.Get("X-Forwarded-User"))
 	return hex.EncodeToString(m.Sum(nil))
 }
 

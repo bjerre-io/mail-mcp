@@ -42,7 +42,7 @@ func TestSlowReads(t *testing.T) {
 	<-started
 	sctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	if _, fresh, err := s.Save(sctx, Mail{EnvelopeTo: "a@example.com", Parsed: &mailmsg.Message{}, Raw: []byte("x")}); err != nil || !fresh {
+	if m, err := s.Save(sctx, Mail{EnvelopeTo: "a@example.com", Parsed: &mailmsg.Message{}, Raw: []byte("x")}); err != nil || !m.Fresh {
 		t.Errorf("not stored while searches run: %v", err)
 	}
 	for range n {

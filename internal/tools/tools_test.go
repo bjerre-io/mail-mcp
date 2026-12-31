@@ -110,12 +110,12 @@ func save(t *testing.T, db *store.Store, l letter) int64 {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, fresh, err := db.Save(context.Background(), store.Mail{EnvelopeFrom: "a@example.org", EnvelopeTo: "agent@mail.example.com",
+	m, err := db.Save(context.Background(), store.Mail{EnvelopeFrom: "a@example.org", EnvelopeTo: "agent@mail.example.com",
 		Alias: l.alias, Quarantine: l.quarantine, Parsed: p, Raw: raw})
-	if err != nil || !fresh {
-		t.Fatalf("%s: fresh %v, %v", l.subject, fresh, err)
+	if err != nil || !m.Fresh {
+		t.Fatalf("%s: fresh %v, %v", l.subject, m.Fresh, err)
 	}
-	return id
+	return m.ID
 }
 
 func mailbox(t *testing.T) *store.Store {
@@ -350,3 +350,4 @@ func TestTools(t *testing.T) {
 		t.Errorf("tools: %s", got)
 	}
 }
+func (fake) Waiting(context.Context) (int, error) { return 0, nil }

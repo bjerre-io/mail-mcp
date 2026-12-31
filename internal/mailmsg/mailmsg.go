@@ -253,6 +253,9 @@ var words = mime.WordDecoder{CharsetReader: func(charset string, in io.Reader) (
 // Addresses parses address headers, with names in any charset.
 var Addresses = mail.AddressParser{WordDecoder: &words}
 
+// DecodeHeader returns a field's value as one line of text.
+func DecodeHeader(s string) string { return decodeHeader(s) }
+
 func decodeHeader(s string) string {
 	if d, err := words.DecodeHeader(s); err == nil {
 		s = d

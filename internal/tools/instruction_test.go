@@ -30,11 +30,11 @@ func TestInstructions(t *testing.T) {
 		if verdict == pgp.Owner {
 			r = pgp.Result{Verdict: verdict, SignedAt: when, Digest: []byte(digest), By: "ABCD", With: "EF01", Name: "Owner"}
 		}
-		id, _, err := db.Save(t.Context(), store.Mail{EnvelopeTo: "agent@mail.example.com", Parsed: p, Raw: raw, Signature: r, Encryption: pgp.Sealed})
+		m, err := db.Save(t.Context(), store.Mail{EnvelopeTo: "agent@mail.example.com", Parsed: p, Raw: raw, Signature: r, Encryption: pgp.Sealed})
 		if err != nil {
 			t.Fatal(err)
 		}
-		res, err := s.c.CallTool(t.Context(), &mcp.CallToolParams{Name: "mail_read", Arguments: map[string]any{"id": id}})
+		res, err := s.c.CallTool(t.Context(), &mcp.CallToolParams{Name: "mail_read", Arguments: map[string]any{"id": m.ID}})
 		if err != nil || res.IsError {
 			t.Fatal(res, err)
 		}

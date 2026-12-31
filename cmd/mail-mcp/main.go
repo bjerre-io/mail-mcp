@@ -40,6 +40,8 @@
 //	                     and encrypted mail decrypted if it has a subkey for that. Armored,
 //	                     without a passphrase. Mail goes out unsigned unless set
 //	SIGNING_FINGERPRINT  that key's whole fingerprint
+//	UNKNOWN_SENDERS      show; or hold: mail from senders the owner hasn't let in and hasn't
+//	                     written to waits on the page, and the agent only learns how many
 package main
 
 import (
@@ -115,6 +117,9 @@ func run(ctx context.Context, log *slog.Logger) error {
 		return err
 	}
 	defer db.Close()
+	if db.HoldUnknown, err = holdUnknown(); err != nil {
+		return err
+	}
 	in, err := ingest.New([]byte(os.Getenv("MAIL_IN_KEY")), rules, db, log)
 	if err != nil {
 		return err
@@ -336,6 +341,20 @@ func serve(ctx context.Context, srv *http.Server, ln net.Listener, grace time.Du
 		return fmt.Errorf("requests cut off at shutdown: %w", err)
 	}
 	return nil
+}
+
+// holdUnknown reports whether mail from unknown senders waits for the owner.
+func holdUnknown() (bool, error) {
+	switch env("UNKNOWN_SENDERS", "show") {
+	case "show":
+		return false, nil
+	case "hold":
+		if os.Getenv("OUTBOX_URL") == "" {
+			return false, errors.New("UNKNOWN_SENDERS is hold, but OUTBOX_URL is not set: nobody could let a mail in")
+		}
+		return true, nil
+	}
+	return false, errors.New("UNKNOWN_SENDERS has to be hold or show")
 }
 
 // ownerKey returns the key whose signatures count, nil if there is none.

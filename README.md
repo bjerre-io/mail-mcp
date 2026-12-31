@@ -32,7 +32,7 @@ for this URL (`aud`), a group in `ALLOWED_GROUPS` and a `sub` in `ALLOWED_SUBJEC
 
 What a sender wrote stands between `<untrusted-content>` markers with a number that is new
 in each answer, without characters a person wouldn't see. That is a hint to the agent, not
-a guard. Quarantined mail isn't shown, not even that it exists.
+a guard. Quarantined mail isn't shown, not even that it exists (but see Unknown senders).
 
 With `OWNER_PGP_KEY` and `OWNER_PGP_FINGERPRINT` set, each mail is checked for the owner's PGP
 signature (PGP/MIME around the whole mail). `mail_list` and `mail_read` say the result before the
@@ -124,6 +124,21 @@ came encrypted, or that it can't be decrypted. Inline PGP isn't read.
 Mail to the owner is encrypted: to `OWNER_PGP_KEY`, if it goes to an address which that key names.
 The signature is inside. Its subject stays readable. If it can't be encrypted, it isn't sent. Mail to
 anybody else goes out signed but readable, and the page says which of the two it is.
+
+## Unknown senders
+With `UNKNOWN_SENDERS=hold` (it needs the outbox page) the agent sees a forwarded mail only if the owner knows
+the sender: they let the address or its domain in, or a mail was sent to it from the outbox. Who wrote before
+this was there is known too. The address is the one the forwarder names, never the name in From. A mail the
+owner signed comes in from any address, but once: a repeat counts like an unsigned one.
+
+Everything else waits on the page, where the owner lets the sender in, shows the agent that one mail, or
+blocks the sender. Mail the forwarder put a warning into waits even if the sender is known, and says nothing
+about them. `mail_list` tells the agent how many mails wait, and nothing more. A mail that is let in is new
+then. `/senders` is the list, and removing a block brings the sender's mail back to the waiting ones.
+
+An address can be forged if its domain has no DMARC policy. Being let in means only that the agent reads the
+mail. With `show`, the default, only blocks count. If the list can't be read, a mail isn't stored, and its
+delivery is tried again.
 
 ## Quarantine
 A mail is kept, but marked, unless all of this holds: it was sent to `MAILBOX`; the first

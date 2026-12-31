@@ -261,11 +261,11 @@ func TestLetterAndHeld(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		id, _, err := s.db.Save(t.Context(), store.Mail{Quarantine: quarantine, Parsed: p, Raw: []byte(subject)})
+		m, err := s.db.Save(t.Context(), store.Mail{Quarantine: quarantine, Parsed: p, Raw: []byte(subject)})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return id
+		return m.ID
 	}
 	old := save("Question", "What <i>time</i>?"+strings.Repeat("y", oldShown), "")
 	save("Blocked <u>", "", "not a forwarded mail")

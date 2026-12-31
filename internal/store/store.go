@@ -39,6 +39,10 @@ type Store struct {
 	keyHash  []byte // the waiting key's, as the database had it; nil: there is none
 	keyUntil time.Time
 
+	// HoldUnknown keeps mail from senders the owner doesn't know from the agent, until the
+	// owner decides. Set before anything is saved.
+	HoldUnknown bool
+
 	asked atomic.Int64 // when the agent's computer last asked for news, in Unix seconds
 }
 
@@ -58,6 +62,10 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{pool: pool, readers: make(chan struct{}, readers), one: make(chan struct{}, 1)}
+	if err := s.fillSenders(ctx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("the senders of earlier mail: %w", err)
+	}
 	s.asked.Store(time.Now().Unix()) // not known yet
 	return s, nil
 }
@@ -82,15 +90,27 @@ type Mail struct {
 	EnvelopeFrom, EnvelopeTo string
 	Quarantine               string // why the agent may not see it; "": it may
 	Alias                    string // the address it was written to, if known
+	Sender                   string // the real address it is from, lower case; "": unknown
+	Warned                   bool   // SimpleLogin wrote a warning into it
 	Parsed                   *mailmsg.Message
 	Raw                      []byte
 	Signature                pgp.Result // empty: not checked
 	Encryption               string     // one of package pgp's; "": it wasn't
 }
 
-// Save stores the mail and returns its id. fresh is false if it was there already: then
-// nothing changes.
-func (s *Store) Save(ctx context.Context, m Mail) (id int64, fresh bool, err error) {
+// Saved is what became of a mail.
+type Saved struct {
+	ID         int64
+	Fresh      bool   // false: it was there already, and nothing changed
+	Quarantine string // why the agent may not see it; "": it may
+}
+
+// Save stores the mail. Whether the agent may see it is decided in the same statement: if
+// the senders can't be looked up, the mail isn't stored either, and its delivery is tried again.
+//
+// The owner's signature lets a mail in from any address, but only once: it doesn't cover the
+// subject, and whoever has a signed mail can send it again.
+func (s *Store) Save(ctx context.Context, m Mail) (r Saved, err error) {
 	key := mailmsg.Key(m.EnvelopeFrom, m.EnvelopeTo, m.Raw)
 	p := m.Parsed
 	attachments := p.Attachments
@@ -99,31 +119,40 @@ func (s *Store) Save(ctx context.Context, m Mail) (id int64, fresh bool, err err
 	}
 	att, err := json.Marshal(attachments)
 	if err != nil {
-		return 0, false, err
+		return r, err
 	}
 	verdict, signedAt, digest := signed(m.Signature)
 	err = s.pool.QueryRow(ctx, `
 		INSERT INTO message (key, quarantine, envelope_from, envelope_to, alias, from_header, to_header,
 			cc_header, subject, sent_at, message_id, in_reply_to, refs, headers, body, attachments, size, raw,
-			signature, signed_at, signed_digest, encryption, signed_by, signed_with, signed_name)
-		VALUES ($1, NULLIF($2, ''), $3, $4, NULLIF($5, ''), $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, coalesce(NULLIF($22, ''), 'no'), $23, $24, $25)
+			signature, signed_at, signed_digest, encryption, signed_by, signed_with, signed_name, sender, warned)
+		SELECT $1, CASE
+				WHEN $2 <> '' THEN $2
+				WHEN rule THEN '`+blocked+`'
+				WHEN NOT $28 THEN NULL
+				WHEN $19::text = 'owner' AND NOT EXISTS (SELECT 1 FROM message WHERE signed_digest = $21) THEN NULL
+				WHEN $27 THEN '`+Warned+`'
+				WHEN NOT rule THEN NULL
+				ELSE '`+Unknown+`' END, $3, $4, NULLIF($5, ''), $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, coalesce(NULLIF($22, ''), 'no'), $23, $24, $25, $26, $27
+		FROM (SELECT `+ruleFor("$26::text")+` AS rule) AS known
 		ON CONFLICT (key) DO NOTHING
-		RETURNING id`,
+		RETURNING id, coalesce(quarantine, '')`,
 		key, m.Quarantine, mailmsg.Clean(m.EnvelopeFrom), mailmsg.Clean(m.EnvelopeTo), mailmsg.Clean(m.Alias),
 		p.From, p.To, p.Cc, p.Subject, p.Date, p.MessageID, p.InReplyTo, p.References, p.HeaderText, p.Text,
 		string(att), len(m.Raw), m.Raw, verdict, signedAt, digest, m.Encryption,
-		m.Signature.By, m.Signature.With, m.Signature.Name).Scan(&id)
+		m.Signature.By, m.Signature.With, m.Signature.Name,
+		m.Sender, m.Warned, s.HoldUnknown).Scan(&r.ID, &r.Quarantine)
 	if err == nil {
-		if m.Quarantine == "" {
+		if r.Fresh = true; r.Quarantine == "" {
 			s.bell.ring()
 		}
-		return id, true, nil
+		return r, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
-		return 0, false, err
+		return r, err
 	}
-	err = s.pool.QueryRow(ctx, `SELECT id FROM message WHERE key = $1`, key).Scan(&id)
-	return id, false, err
+	err = s.pool.QueryRow(ctx, `SELECT id, coalesce(quarantine, '') FROM message WHERE key = $1`, key).Scan(&r.ID, &r.Quarantine)
+	return r, err
 }
 
 // DropRaw deletes the raw messages older than RawFor and returns how many there were.

@@ -24,11 +24,11 @@ func TestSignatures(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		id, _, err := db.Save(context.Background(), store.Mail{EnvelopeTo: "agent@mail.example.com", Parsed: p, Raw: raw, Signature: r})
+		m, err := db.Save(context.Background(), store.Mail{EnvelopeTo: "agent@mail.example.com", Parsed: p, Raw: raw, Signature: r})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return id
+		return m.ID
 	}
 	when := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
 	mine := pgp.Result{Verdict: pgp.Owner, SignedAt: when, Digest: []byte("one"), By: "ABCD", With: "EF01", Name: "Owner"}

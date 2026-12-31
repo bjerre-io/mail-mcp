@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -178,7 +179,24 @@ func (s *Store) StartSending(ctx context.Context, id int64, by string) (*Item, e
 
 // Sending has ended: state is Sent, Failed or Unsure.
 func (s *Store) EndSending(ctx context.Context, id int64, state, problem string) error {
-	return s.decided(s.change(ctx, `UPDATE outbox SET state = $2, problem = $3 WHERE id = $1 AND state = 'sending'`, id, state, problem))
+	return s.ended(ctx, `UPDATE outbox SET state = $2, problem = $3 WHERE id = $1 AND state = 'sending' RETURNING recipient, state = 'sent'`, id, state, problem)
+}
+
+// ended makes a change that may say that a mail was sent. Whoever the owner wrote to is
+// known from then on, unless they are blocked.
+func (s *Store) ended(ctx context.Context, sql string, args ...any) error {
+	return s.rules(ctx, func(tx pgx.Tx) (to string, err error) {
+		var sent bool
+		err = tx.QueryRow(ctx, sql, args...).Scan(&to, &sent)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", ErrState
+		}
+		to = strings.ToLower(to)
+		if err == nil && sent {
+			_, err = tx.Exec(ctx, `INSERT INTO sender (pattern, blocked, how) VALUES ($1, false, 'sent') ON CONFLICT DO NOTHING`, to)
+		}
+		return to, err
+	})
 }
 
 // Reject keeps the request from being sent; the agent can read the note.
@@ -197,7 +215,7 @@ func (s *Store) Rewrite(ctx context.Context, id int64, by, note string) error {
 
 // WasSent settles a request of which nobody knew whether it was sent.
 func (s *Store) WasSent(ctx context.Context, id int64) error {
-	return s.decided(s.change(ctx, `UPDATE outbox SET state = 'sent' WHERE id = $1 AND `+stateNow+` = 'unsure'`, id))
+	return s.ended(ctx, `UPDATE outbox SET state = 'sent' WHERE id = $1 AND `+stateNow+` = 'unsure' RETURNING recipient, true`, id)
 }
 
 // decided wakes who waits for news, if the change was made. Announce finds out whether
@@ -256,12 +274,13 @@ type Held struct {
 	From, Subject, Reason string
 }
 
-// Quarantined returns the last week's quarantined mails, n at most: SimpleLogin's notice
+// Quarantined returns the last week's quarantined mails, n at most, without those that are
+// kept back because of their sender: SimpleLogin's notice
 // that it blocked a mail of the agent's is one of them.
 func (s *Store) Quarantined(ctx context.Context, n int) (held []Held, err error) {
 	err = s.small(ctx, func(ctx context.Context) error {
 		rows, err := s.pool.Query(ctx, `SELECT received_at, left(from_header, 200), left(subject, 200), quarantine
-			FROM message WHERE quarantine IS NOT NULL AND received_at > now() - interval '7 days'
+			FROM message WHERE quarantine IS NOT NULL AND quarantine NOT IN ('`+Unknown+`', '`+Warned+`', '`+blocked+`', '`+dismissed+`') AND received_at > now() - interval '7 days'
 			ORDER BY id DESC LIMIT $1`, n)
 		if err != nil {
 			return err

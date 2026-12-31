@@ -43,7 +43,7 @@ const (
 )
 
 type Saver interface {
-	Save(context.Context, store.Mail) (id int64, fresh bool, err error)
+	Save(context.Context, store.Mail) (store.Saved, error)
 }
 
 type Handler struct {
@@ -136,21 +136,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	} else {
 		m.Quarantine = h.rules.Judge(env.To, m.Parsed.Header)
 		m.Alias = origin.Alias(m.Parsed.Header)
+		m.Sender, m.Warned = origin.Sender(m.Parsed.Header), origin.Warned(m.Parsed.Subject)
 	}
 
 	// Not the request's own context: once it is this far, a mail is stored even if the
 	// Worker has stopped waiting; its retry then finds it.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), saveTime)
 	defer cancel()
-	id, fresh, err := h.store.Save(ctx, m)
+	saved, err := h.store.Save(ctx, m)
 	if err != nil {
 		h.log.Error("mail-in: not stored", "bytes", len(raw), "err", err)
 		answer(w, http.StatusServiceUnavailable, map[string]any{"error": "not stored"})
 		return
 	}
 	// No addresses and nothing of the content.
-	h.log.Info("mail-in: stored", "id", id, "new", fresh, "bytes", len(raw), "quarantine", m.Quarantine, "signature", m.Signature.Verdict, "encrypted", m.Encryption)
-	answer(w, http.StatusOK, map[string]any{"stored": true, "new": fresh})
+	h.log.Info("mail-in: stored", "id", saved.ID, "new", saved.Fresh, "bytes", len(raw), "quarantine", saved.Quarantine, "signature", m.Signature.Verdict, "encrypted", m.Encryption)
+	answer(w, http.StatusOK, map[string]any{"stored": true, "new": saved.Fresh})
 }
 
 func answer(w http.ResponseWriter, status int, v map[string]any) {

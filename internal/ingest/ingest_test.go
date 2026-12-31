@@ -36,7 +36,7 @@ func forwarded(attempt, id string) string {
 		"Authentication-Results: mx.cloudflare.net; dmarc=pass header.from=simplelogin.co\r\n" +
 		"From: \"Ann - ann at example.org\" <ann_xyz@simplelogin.co>\r\nTo: alias@example.net\r\nSubject: Hi " + id + "\r\n" +
 		"Date: Sat, 26 Dec 2026 21:00:00 +0000\r\nMessage-ID: <" + id + "@example.org>\r\n" +
-		"X-SimpleLogin-Type: Forward\r\nX-SimpleLogin-EmailLog-ID: " + id + "\r\nX-SimpleLogin-Envelope-To: alias@example.net\r\n" +
+		"X-SimpleLogin-Type: Forward\r\nX-SimpleLogin-EmailLog-ID: " + id + "\r\nX-SimpleLogin-Envelope-To: alias@example.net\r\nX-SimpleLogin-Original-From: Ann <Ann@example.org>\r\n" +
 		"\r\nHello " + id + "\r\n"
 }
 
@@ -63,14 +63,14 @@ type fake struct {
 	err   error
 }
 
-func (f *fake) Save(_ context.Context, m store.Mail) (int64, bool, error) {
+func (f *fake) Save(_ context.Context, m store.Mail) (store.Saved, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.err != nil {
-		return 0, false, f.err
+		return store.Saved{}, f.err
 	}
 	f.mails = append(f.mails, m)
-	return int64(len(f.mails)), true, nil
+	return store.Saved{ID: int64(len(f.mails)), Fresh: true, Quarantine: m.Quarantine}, nil
 }
 
 func handler(t *testing.T, s Saver) *Handler {
@@ -173,8 +173,12 @@ func TestQuarantine(t *testing.T) {
 			t.Errorf("quarantine %q, want %q", m.Quarantine, c.want)
 		}
 	}
-	if f.mails[0].Alias != "alias@example.net" {
-		t.Errorf("alias %q", f.mails[0].Alias)
+	if m := f.mails[0]; m.Alias != "alias@example.net" || m.Sender != "ann@example.org" || m.Warned {
+		t.Errorf("%q %q %v", m.Alias, m.Sender, m.Warned)
+	}
+	do(h, request(time.Now(), "", box, strings.Replace(forwarded("1", "1"), "Subject: ", "Subject: [Possible phishing attempt] ", 1)))
+	if !f.mails[len(f.mails)-1].Warned {
+		t.Error("the warning wasn't seen")
 	}
 }
 

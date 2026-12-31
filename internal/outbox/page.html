@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{if .Item}}{{.Item.Subject}}{{else}}Outbox{{end}}</title>
+<title>{{if .Item}}{{.Item.Subject}}{{else if .Stranger}}Unknown sender{{else if .List}}Senders{{else}}Outbox{{end}}</title>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -72,11 +72,52 @@
 <pre class="old">{{shown .Text}}{{if gt .Length (len (runes .Text))}}
 …{{end}}</pre>
 {{end}}
+{{else if .Stranger}}{{with .Stranger}}
+<p><a href="/">All mails</a></p>
+<h1>{{if eq .Reason "unknown sender"}}Unknown sender{{else}}Possible forgery{{end}}</h1>
+{{if ne .Reason "unknown sender"}}<p class="warn">SimpleLogin warns that this mail may not be from the address it names.</p>{{end}}
+<dl>
+<dt>From</dt><dd class="to">{{if .Sender}}{{.Sender}}{{else}}The address isn't known{{end}}</dd>
+<dt>Shown as</dt><dd>{{line .From}}</dd>
+<dt>Subject</dt><dd>{{line .Subject}}</dd>
+<dt>Written to</dt><dd>{{line .Alias}}</dd>
+<dt>Arrived</dt><dd>{{time .ReceivedAt}}</dd>
+{{with .Attachments}}<dt>Attachments</dt><dd>{{.}}</dd>{{end}}
+</dl>
+<pre class="mail">{{shown .Text}}{{if gt .Length (len (runes .Text))}}
+…{{end}}</pre>
+<p>The agent hasn't seen this mail. An address can be forged, so letting a sender in means only that the agent reads their mail.</p>
+<form method="post" action="/waiting/mail/{{.ID}}/once"><input type="hidden" name="token" value="{{$.Token}}">
+{{if and .Sender (eq .Reason "unknown sender")}}<button class="send" formaction="/waiting/mail/{{.ID}}/let-in">Let this sender in</button>
+<button>Only this mail</button>
+<button formaction="/waiting/mail/{{.ID}}/block">Block this sender</button>
+{{else}}<button>Show the agent this mail</button>
+<button formaction="/waiting/mail/{{.ID}}/dismiss">Don't show it</button>{{end}}</form>
+{{end}}
+{{else if .List}}
+<p><a href="/">All mails</a></p>
+<h1>Senders</h1>
+<p>The agent sees mail from those who are let in. What it has seen already stays when you change something here.</p>
+{{range .Senders}}
+<form class="sender" method="post" action="/senders/forget"><input type="hidden" name="token" value="{{$.Token}}"><input type="hidden" name="sender" value="{{.Pattern}}">
+<span><b>{{.Pattern}}</b><br><small>{{if .Blocked}}Blocked{{else if eq .How "sent"}}Let in: you sent them a mail{{else if eq .How "before"}}Let in: wrote before senders were checked{{else}}Let in{{end}}, {{time .AddedAt}}</small></span>
+<button>Remove</button></form>
+{{else}}<p>Nobody yet.</p>{{end}}
+<h2>Add</h2>
+<form method="post" action="/senders/let-in"><input type="hidden" name="token" value="{{.Token}}">
+<label for="sender">An address, or a whole domain as @example.org. Not a domain where anybody can get an address, like @gmail.com.</label>
+<input id="sender" name="sender" maxlength="254" autocomplete="off" autocapitalize="none" spellcheck="false">
+<button>Let in</button> <button formaction="/senders/block">Block</button></form>
 {{else}}
 <h1>Outbox</h1>
 {{range .Items}}
 <a class="row" href="/{{.ID}}"><span class="state {{.State}}">{{state .State}}</span> <b>{{.Subject}}</b><br>{{.To}} <small>{{time .AskedAt}}</small></a>
 {{else}}<p>Nothing here.</p>{{end}}
+{{with .Strangers}}
+<h2>Waiting: unknown senders</h2>
+{{range .}}<a class="row" href="/waiting/mail/{{.ID}}">{{if ne .Reason "unknown sender"}}<span class="state failed">Possible forgery</span> {{end}}<b>{{line .Subject}}</b><br>{{if .Sender}}{{.Sender}}{{else}}{{line .From}}{{end}} <small>{{time .ReceivedAt}}</small></a>
+{{end}}{{end}}
+<p><a href="/senders">Senders who are let in or blocked</a></p>
 {{with .Held}}
 <h2>Held back this week</h2>
 <p>Mails that didn't come through an alias in the usual way. The agent doesn't see them. If SimpleLogin blocked a mail you sent here, its notice is one of them.</p>

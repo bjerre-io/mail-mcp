@@ -28,12 +28,12 @@ var letters atomic.Int64
 
 func (s *Store) put(t *testing.T, quarantine string) int64 {
 	t.Helper()
-	id, fresh, err := s.Save(t.Context(), Mail{EnvelopeTo: "a@example.com", Quarantine: quarantine, Parsed: &mailmsg.Message{},
+	m, err := s.Save(t.Context(), Mail{EnvelopeTo: "a@example.com", Quarantine: quarantine, Parsed: &mailmsg.Message{},
 		Raw: fmt.Appendf(nil, "Subject: %d\r\n\r\n", letters.Add(1))})
-	if err != nil || !fresh {
+	if err != nil || !m.Fresh {
 		t.Fatalf("not stored: %v", err)
 	}
-	return id
+	return m.ID
 }
 
 func (s *Store) do(t *testing.T, sql string) {

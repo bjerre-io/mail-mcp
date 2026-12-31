@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/bjerre-io/mail-mcp/internal/mailmsg"
+	"github.com/bjerre-io/mail-mcp/internal/simplelogin"
 )
 
 // receiver is how Cloudflare names itself in the Authentication-Results it puts on top.
@@ -92,6 +93,35 @@ func Alias(h mail.Header) string {
 		return ""
 	}
 	return strings.ToLower(a.Address)
+}
+
+// Sender is the real address a forwarded mail is from, in lower case, "" if that isn't
+// clear. SimpleLogin removes this field from what it gets and writes its own, "name
+// <address>" or only the address; the name is the sender's, and may look like an address.
+// It says who the mail claims to be from: for a domain without a DMARC policy that can be
+// forged.
+func Sender(h mail.Header) string {
+	v := h["X-Simplelogin-Original-From"]
+	if len(v) != 1 {
+		return ""
+	}
+	s := strings.TrimSpace(mailmsg.DecodeHeader(v[0]))
+	if i := strings.LastIndexByte(s, '<'); i >= 0 {
+		var ok bool
+		if s, ok = strings.CutSuffix(s[i+1:], ">"); !ok {
+			return ""
+		}
+	}
+	if !simplelogin.Plain(s) {
+		return ""
+	}
+	return strings.ToLower(s)
+}
+
+// Warned reports whether SimpleLogin put its warning into the subject: the mail failed the
+// check of its sender, but not badly enough to be kept back.
+func Warned(subject string) bool {
+	return strings.Contains(strings.ToLower(subject), "[possible phishing attempt]")
 }
 
 func domainOf(addr string) string {
